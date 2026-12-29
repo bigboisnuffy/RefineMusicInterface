@@ -2,7 +2,7 @@ import type { StemId } from "./audio";
 
 export type NamedLoop = { id: number; name: string; a: number; b: number };
 export type LeftTab = "songs" | "loops" | "sections" | "mixer" | "analysis" | "controls";
-export type DockTab = "stems" | "keys" | "analysis";
+export type DockTab = "keys" | "analysis";
 export type SplitTab = "roll" | "lyrics";
 export type StemState = Record<StemId, { vol: number; mute: boolean; solo: boolean }>;
 
@@ -69,7 +69,7 @@ export const DEFAULT_LAYOUT: LayoutPref = {
 };
 
 const LEFT_TABS: LeftTab[] = ["songs", "loops", "sections", "mixer", "analysis", "controls"];
-const DOCK_TABS: DockTab[] = ["stems", "keys", "analysis"];
+const DOCK_TABS: DockTab[] = ["keys", "analysis"];
 const CENTRE_TABS: CentreTab[] = ["chords", "roll", "lyrics"];
 const SPLIT_TABS: SplitTab[] = ["roll", "lyrics"];
 

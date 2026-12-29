@@ -72,7 +72,7 @@ export default function Inspector(p: Props) {
         <span>Inspector</span>
       </div>
       <div className="panel-scroll inspector-scroll">
-        {sec("chords", "Guitar chords", p.ui.chordBlockMode === "all" ? "All blocks" : p.ui.chordBlockMode === "active" ? "Active" : "Hidden", (
+        {sec("chords", "Chord display", p.ui.chordBlockMode === "all" ? "All blocks" : p.ui.chordBlockMode === "active" ? "Active" : "Hidden", (
           <>
             <div className="row-between">
               <label>Show on blocks</label>
@@ -128,7 +128,6 @@ export default function Inspector(p: Props) {
                 { value: "bass", label: "Bass", title: "Bass note under each chord" },
                 { value: "chords", label: "Chords", title: "Chord names only" },
               ]} />
-            <p className="hint">Piano and bass also light up the on-screen keyboard. Guitar shows fingering diagrams on single-chord bars.</p>
           </>
         ))}
 
@@ -141,7 +140,6 @@ export default function Inspector(p: Props) {
               <button type="button" onClick={() => p.run("key.up")} aria-label="Up a semitone"><Icon name="plus" size={15} /></button>
               <button type="button" className="stepper-reset" onClick={() => p.run("key.reset")} disabled={!p.semis}>Reset</button>
             </div>
-            <p className="hint">Moves chords, notes and the keyboard together. Drums stay put.</p>
             <div className="row-between">
               <label>Capo</label>
               <div className="mini-stepper">
@@ -230,7 +228,6 @@ export default function Inspector(p: Props) {
           <>
             <div className="row-between"><label>Metronome</label><Switch checked={p.metro} onCheckedChange={p.setMetro} aria-label="Metronome" /></div>
             <div className="row-between"><label>Count-in</label><Switch checked={p.countOn} onCheckedChange={p.setCountOn} aria-label="Count-in" /></div>
-            <p className="hint">Follows detected beats at {p.speed}% speed. Four clicks before playback starts.</p>
           </>
         ))}
 
@@ -252,7 +249,6 @@ export default function Inspector(p: Props) {
                 <button key={id} type="button" className="chip" onClick={() => p.onPreset(id)}>{label}</button>
               ))}
             </div>
-            <p className="hint">Presets rearrange panels, tabs and the dock. Your sizes and open panels are remembered.</p>
           </>
         ))}
       </div>

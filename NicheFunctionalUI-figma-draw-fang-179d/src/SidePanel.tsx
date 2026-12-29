@@ -94,7 +94,6 @@ export default function SidePanel(p: Props) {
                 ))}
                 {!queued.length && <p className="hint">Nothing queued. Add more songs from the Library.</p>}
               </div>
-              <p className="hint">Add songs with a local file or a direct audio link. Streaming-site links are not supported.</p>
             </div>
           </>
         )}
@@ -122,7 +121,6 @@ export default function SidePanel(p: Props) {
                 onChange={(e) => p.setLoopName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && p.saveLoop()} aria-label="Loop name" />
               <button type="button" className="btn btn-sm" onClick={p.saveLoop} disabled={!p.loop}>Save</button>
             </div>
-            <p className="hint">Tip: drag the A and B handles on the timeline, or press <b>A</b>/<b>B</b> while playing.</p>
           </div>
         )}
 
@@ -144,13 +142,11 @@ export default function SidePanel(p: Props) {
                 })}
               </div>
             ) : <p className="hint">Sections appear once All-In-One finishes labelling. Chords and beats are already available.</p>}
-            <p className="hint">Click a section to loop it. Sections also show as coloured bands on the timeline.</p>
           </div>
         )}
 
         {p.tab === "mixer" && (
           <div className="side-block mixer-panel">
-            <p className="hint">Stem levels, solo and mute. The same strips live in the bottom dock's Stems tab.</p>
             <StemMixer stemsReady={p.stemsReady} stemsPct={p.stemsPct} stems={p.stems} onStem={p.onStem} gainOf={p.gainOf} />
           </div>
         )}
@@ -213,7 +209,6 @@ export default function SidePanel(p: Props) {
                   </button>
                 )}
               </div>
-              <p className="hint">Models run one at a time to stay inside 8 GB RAM. Playback, beats, key and chords come first; stems, notes, sections and lyrics finish in the background. The event log lives in the bottom dock's Analysis tab.</p>
             </div>
           </>
         )}
@@ -221,7 +216,6 @@ export default function SidePanel(p: Props) {
         {p.tab === "controls" && (
           <>
             <div className="side-block">
-              <p className="hint">Every action is a command with a stable ID. Bind keys here, link MIDI CCs in the Control Linker, then export the map to wire into app code.</p>
               <div className="side-actions">
                 <button type="button" className="btn btn-sm btn-accent-soft" onClick={p.openLinker}><Icon name="command" size={14} />Control Linker…</button>
                 <button type="button" className="icon-btn bordered" onClick={p.exportLinks} title="Export control map JSON" aria-label="Export control map"><Icon name="download" size={15} /></button>

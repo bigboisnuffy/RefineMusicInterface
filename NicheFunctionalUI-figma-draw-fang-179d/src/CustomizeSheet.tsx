@@ -139,7 +139,7 @@ export default function CustomizeSheet({
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
             <TabsContent value="appearance" className="space-y-4">
               <div>
-                <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                <div className="mb-2 text-[11px] font-semibold text-[var(--muted-foreground)]">
                   Surface theme
                 </div>
                 <div className="grid grid-cols-5 gap-2">
@@ -170,7 +170,7 @@ export default function CustomizeSheet({
               </div>
 
               <div>
-                <div className="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                <div className="mb-2 text-[11px] font-semibold text-[var(--muted-foreground)]">
                   Accent color
                 </div>
                 <div className="grid grid-cols-7 gap-2">

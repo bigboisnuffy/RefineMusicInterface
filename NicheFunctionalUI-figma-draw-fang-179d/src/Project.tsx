@@ -13,7 +13,7 @@ import {
 } from "./controls";
 import { Icon, Segmented, type IconName } from "./ui";
 import {
-  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, fmt, HI, LO, ROOT_PC_NAMES, STAGES, STEMS, TICK,
+  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, fmt, HI, LO, ROOT_PC_NAMES, STAGES, TICK,
   loadLayout, saveLayout,
   type CentreTab, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName, type SplitTab, type StemState,
 } from "./workbench";
@@ -818,18 +818,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       return n;
     });
 
-  // ---- stem quick controls (transport chips)
-  const anyStemChange = Object.values(stems).some((s) => s.solo || s.mute);
-  const soloStem = (id: StemId) =>
-    setStems((x) => {
-      const on = !x[id].solo;
-      return Object.fromEntries(
-        (Object.keys(x) as StemId[]).map((k) => [k, { ...x[k], solo: on && k === id }]),
-      ) as StemState;
-    });
-  const muteStem = (id: StemId) => setStems((x) => ({ ...x, [id]: { ...x[id], mute: !x[id].mute } }));
-  const resetStems = () => setStems(STEM_DEFAULTS);
-
   const run = (id: string) => commands.find((c) => c.id === id)?.run();
   const keyOf = (id: string) => prettyCombo(binds[id] ?? "");
   const toggleSec = (id: string) => setClosedSecs((c) => ({ ...c, [id]: !c[id] }));
@@ -1001,23 +989,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               </div>
             </div>
 
-            <div className="tp-stems">
-              <span className="tp-stems-label"><Icon name="sliders" size={12} />Stems</span>
-              {STEMS.map((s) => {
-                const st = stems[s.id];
-                return (
-                  <button type="button" key={s.id} disabled={!stemsReady}
-                    className={`stem-chip ${st.solo ? "solo" : ""} ${st.mute ? "muted" : ""}`}
-                    onClick={() => soloStem(s.id)}
-                    onContextMenu={(e) => { e.preventDefault(); muteStem(s.id); }}
-                    title={`${s.label} — click to solo, right-click to mute${stemsReady ? "" : " · waiting for stem split"}`}>
-                    {s.label}
-                  </button>
-                );
-              })}
-              {anyStemChange && <button type="button" className="stem-reset" onClick={resetStems}>Reset</button>}
-              {!stemsReady && <span className="tp-stems-hint">Splitting stems… {Math.floor(progress.stems ?? 0)}%</span>}
-            </div>
           </div>
         </div>
 
@@ -1055,10 +1026,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
         <div className={`centre-body ${split ? "split" : ""}`}>
           <section className="pane" aria-label={centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}>
-            <div className="pane-head">
-              <span>{centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}</span>
-              {centreTab === "chords" && <em>click a bar to seek · shift-click for a loop · double-click a chord to edit</em>}
-            </div>
             {centreTab === "chords" && (
             <div className="chart">
           {Array.from({ length: Math.ceil(bars.length / perRow) }, (_, r) => (
@@ -1126,7 +1093,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
             </div>
           ))}
           <div className="chart-foot">
-            <p className="chart-hint">Click a bar to jump · Shift-click to loop a range · Double-click a chord to edit · ÷ splits a bar{!lyricsReady && " · Lyrics arrive when Whisper finishes"}</p>
             <button type="button" className="btn btn-sm chart-chart-btn" onClick={() => run("chord.chart")} title={`Guitar chord chart${keyOf("chord.chart") ? ` · ${keyOf("chord.chart")}` : ""}`} data-command="chord.chart">
               <Icon name="guitar" size={14} /><span>Chord chart</span>{keyOf("chord.chart") && <kbd>{keyOf("chord.chart")}</kbd>}
             </button>

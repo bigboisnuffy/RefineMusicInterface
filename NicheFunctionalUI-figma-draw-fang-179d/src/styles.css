@@ -7,20 +7,20 @@
    Motion is limited to transform / opacity / colour.
    ============================================================ */
 :root {
-  --canvas: #0b0b0d;
-  --canvas-2: #0f0f11;
-  --panel-bg: #111113;
-  --surface-1: #151517;
-  --surface-2: #1b1b1e;
-  --surface-3: #232327;
-  --surface-4: #2c2c31;
-  --surface-5: #36363c;
-  --hairline: rgba(255, 255, 255, 0.075);
+  --canvas: #000000;
+  --canvas-2: #101012;
+  --panel-bg: #1c1c1e;
+  --surface-1: #1c1c1e;
+  --surface-2: #2c2c2e;
+  --surface-3: #3a3a3c;
+  --surface-4: #48484a;
+  --surface-5: #545456;
+  --hairline: rgba(255, 255, 255, 0.07);
   --hairline-2: rgba(255, 255, 255, 0.12);
   --hairline-3: rgba(255, 255, 255, 0.18);
   --text: #f5f5f7;
-  --text-2: #a1a1a6;
-  --text-3: #6e6e73;
+  --text-2: #aeaeb2;
+  --text-3: #8e8e93;
   --blue: #0a84ff;
   --blue-hi: #409cff;
   --blue-soft: rgba(10, 132, 255, 0.15);
@@ -46,19 +46,19 @@
   --bar-min-h: 116px;
   --chord-scale: 1;
   --cd-size: 44px;
-  --background: #0b0b0d;
+  --background: #000000;
   --foreground: #f5f5f7;
-  --card: #151517;
+  --card: #1c1c1e;
   --card-foreground: #f5f5f7;
-  --popover: #1b1b1e;
+  --popover: #2c2c2e;
   --popover-foreground: #f5f5f7;
   --primary: #0a84ff;
   --primary-foreground: #ffffff;
-  --secondary: #232327;
+  --secondary: #2c2c2e;
   --secondary-foreground: #f5f5f7;
-  --muted: #1b1b1e;
-  --muted-foreground: #a1a1a6;
-  --accent: #232327;
+  --muted: #2c2c2e;
+  --muted-foreground: #aeaeb2;
+  --accent: #3a3a3c;
   --accent-foreground: #f5f5f7;
   --destructive: #ff453a;
   --destructive-foreground: #ffffff;
@@ -68,7 +68,7 @@
   --radius: 12px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
-  --sans: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --sans: "Inter Variable", Inter, system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
   --shadow-pop: 0 24px 80px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
 }
@@ -111,14 +111,14 @@ kbd {
 .ic { flex: none; display: block; }
 .hint { margin: 0; color: var(--text-3); font-size: 11.5px; line-height: 1.55; }
 .dim { color: var(--text-2); margin: 0; font-size: 12px; }
-.eyebrow { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-3); }
+.eyebrow { margin: 0; font-size: 11px; font-weight: 600; color: var(--text-3); }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); display: inline-block; flex: none; }
 .dot.blue { background: var(--blue); box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.18); }
 
 /* ---------- controls ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-  height: 32px; padding: 0 13px; border-radius: 9px;
+  height: 36px; padding: 0 14px; border-radius: 10px;
   border: 1px solid var(--hairline); background: var(--surface-3); color: var(--text);
   font-size: 12.5px; font-weight: 500; white-space: nowrap;
   transition: background-color 0.18s var(--ease), color 0.18s var(--ease), border-color 0.18s var(--ease),
@@ -133,11 +133,11 @@ kbd {
 .btn-accent-soft { background: var(--blue-soft); border-color: rgba(10, 132, 255, 0.28); color: #7dbdff; }
 .btn-accent-soft:hover:not(:disabled) { background: rgba(10, 132, 255, 0.24); }
 .btn-lg { height: 40px; padding: 0 18px; border-radius: 12px; font-size: 13.5px; }
-.btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+.btn-sm { height: 32px; padding: 0 12px; border-radius: 9px; font-size: 12px; }
 .btn-xs { height: 24px; padding: 0 8px; border-radius: 7px; font-size: 11px; }
 .btn-wide { width: 100%; }
 .icon-btn {
-  width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+  width: 36px; height: 36px; flex: none; display: grid; place-items: center;
   background: none; border: 0; border-radius: 8px; color: var(--text-2); padding: 0;
 }
 .icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); color: var(--text); }
@@ -166,7 +166,7 @@ kbd {
 }
 .seg button {
   position: relative; z-index: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 28px; padding: 0 12px; background: none; border: 0; border-radius: var(--seg-r);
+  height: 32px; padding: 0 12px; background: none; border: 0; border-radius: var(--seg-r);
   color: var(--text-2); font-size: 12.5px; font-weight: 500; white-space: nowrap;
   transition: color 0.2s var(--ease), opacity 0.2s var(--ease);
 }
@@ -174,10 +174,10 @@ kbd {
 .seg button[data-on] { color: var(--text); }
 .seg button em { font-size: 10.5px; color: var(--text-3); font-weight: 500; }
 .seg button[data-on] em { color: var(--text-2); }
-.seg-sm button { height: 24px; padding: 0 10px; font-size: 11.5px; gap: 5px; }
+.seg-sm button { height: 28px; padding: 0 10px; font-size: 11.5px; gap: 5px; }
 .seg-md button { height: 28px; }
 .seg-lg { --seg-p: 3px; --seg-r: 9px; border-radius: 12px; }
-.seg-lg button { height: 32px; padding: 0 16px; font-size: 13px; }
+.seg-lg button { height: 36px; padding: 0 16px; font-size: 13px; }
 
 .sw {
   width: 40px; height: 24px; border-radius: 999px; border: 0; padding: 0; position: relative;
@@ -347,7 +347,7 @@ input::placeholder { color: var(--text-3); }
 .settings { gap: 22px; }
 .settings-group { display: flex; flex-direction: column; gap: 8px; }
 .group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 4px; }
-.group-head h4 { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2); }
+.group-head h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-2); }
 .group-head span { font-size: 11.5px; color: var(--text-3); }
 .group-card { background: var(--surface-1); border: 1px solid var(--hairline); border-radius: 16px; overflow: hidden; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 16px; min-height: 62px; }
@@ -444,3 +444,14 @@ input::placeholder { color: var(--text-3); }
   .row-progress { width: 92px; }
   .url-row { flex-direction: column; }
 }
+
+/* ---------- motion & focus ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }

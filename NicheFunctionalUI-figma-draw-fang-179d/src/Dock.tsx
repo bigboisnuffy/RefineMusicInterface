@@ -66,17 +66,13 @@ export default function Dock(p: Props) {
     },
   });
 
-  const status =
-    p.tab === "keys" ? p.midiStatus
-      : p.tab === "stems" ? (p.stemsReady ? "5 stems · synth preview" : `Splitting stems · ${Math.floor(p.stemsPct)}%`)
-        : `${p.log.length} events`;
+  const status = p.tab === "keys" ? p.midiStatus : `${p.log.length} events`;
 
   return (
-    <section className="dock" aria-label={p.tab === "keys" ? "Keyboard" : p.tab === "stems" ? "Stems" : "Analysis log"}>
+    <section className="dock" aria-label={p.tab === "keys" ? "Keyboard" : "Analysis log"}>
       <div className="dock-head">
         <Segmented size="sm" value={p.tab} onChange={p.onTab} label="Dock panel"
           options={[
-            { value: "stems", label: <><Icon name="sliders" size={14} />Stems{!p.stemsReady && <em>{Math.floor(p.stemsPct)}%</em>}</> },
             { value: "keys", label: <><Icon name="piano" size={14} />Keyboard</> },
             { value: "analysis", label: <><Icon name="pulse" size={14} />Analysis</> },
           ]} />
@@ -110,8 +106,6 @@ export default function Dock(p: Props) {
             })}
           </div>
         </div>
-      ) : p.tab === "stems" ? (
-        <StemMixer stemsReady={p.stemsReady} stemsPct={p.stemsPct} stems={p.stems} onStem={p.onStem} gainOf={p.gainOf} />
       ) : (
         <div className="dock-body log-body">
           {p.log.length === 0 && <p className="hint">No analysis events yet.</p>}
