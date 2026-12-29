@@ -5,7 +5,7 @@ import type { Track } from "./Screens";
 import { Engine, type StemId } from "./audio";
 import { SECTION_TONE, SONG, type Bar, type Section } from "./song";
 import {
-  chordBass, chordRoot, chordTones, isValidChord, noteName, prefersFlats, simplifyChord, transposeChord,
+  chordBass, chordRoot, chordTones, isValidChord, noteName, pcOf, prefersFlats, simplifyChord, transposeChord,
 } from "./theory";
 import {
   DEFAULT_BINDS, buildControlManifest, comboOf, downloadText, loadBinds, loadMidiBinds, prettyCombo,
@@ -13,12 +13,16 @@ import {
 } from "./controls";
 import { Icon, Segmented, type IconName } from "./ui";
 import {
-  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
-  ROOT_PC_NAMES, saveCustomPreset, STAGES, TICK,
+  DEFAULT_LAYOUT, LAYOUT_PRESETS, STEMS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
+  ROOT_PC_NAMES, saveCustomPreset,
   loadLayout, saveLayout,
   type CentreTab, type CustomPreset, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName,
   type SplitTab, type StemState,
 } from "./workbench";
+import {
+  getJob, health, loadResults, REAL_STEPS, startJob,
+  type JobView, type RealStepId, type SongAnalysis,
+} from "./analysis";
 import SidePanel from "./SidePanel";
 import Dock, { type LogEntry } from "./Dock";
 import SeekBar from "./SeekBar";
@@ -37,7 +41,15 @@ const STEM_DEFAULTS: StemState = {
   guitar: { vol: 0.8, mute: false, solo: false },
   keys: { vol: 0.8, mute: false, solo: false },
   vocals: { vol: 0.8, mute: false, solo: false },
+  other: { vol: 0.8, mute: false, solo: false },
 };
+
+const REAL_STEM_ITEMS = [
+  { id: "drums" as StemId, label: "Drums", note: "Demucs stem" },
+  { id: "bass" as StemId, label: "Bass", note: "Demucs stem" },
+  { id: "other" as StemId, label: "Other", note: "guitars, keys, pads" },
+  { id: "vocals" as StemId, label: "Vocals", note: "Demucs stem" },
+];
 
 function ChordLabel({ name }: { name: string }) {
   const m = /^([A-G][#b]?)(.*)$/.exec(name);
@@ -74,10 +86,29 @@ const writeJSON = (key: string, v: unknown) => {
 
 const loadChart = (key: string, fallback: Bar[]): Bar[] => {
   const p = readJSON<Bar[]>(key);
-  const ok = Array.isArray(p) && p.length === fallback.length &&
+  const ok = Array.isArray(p) && p.length > 0 &&
     p.every((b) => b && Array.isArray(b.cells) && b.cells.every((c) => c && typeof c.name === "string" && typeof c.beat === "number"));
   return ok ? p : fallback;
 };
+// Downsample an AudioBuffer to `n` peak amplitudes for the timeline waveform.
+const peaksFromBuffer = (buf: AudioBuffer, n: number): number[] => {
+  const ch = buf.getChannelData(0);
+  const out = new Array<number>(n).fill(0);
+  const block = Math.max(1, Math.floor(ch.length / n));
+  const step = Math.max(1, Math.floor(block / 64));
+  for (let i = 0; i < n; i++) {
+    let m = 0;
+    const s = i * block;
+    for (let j = 0; j < block; j += step) {
+      const v = Math.abs(ch[s + j] ?? 0);
+      if (v > m) m = v;
+    }
+    out[i] = m;
+  }
+  const mx = Math.max(...out, 1e-4);
+  return out.map((v) => v / mx);
+};
+
 const loadNamedLoops = (key: string): NamedLoop[] | null => {
   const p = readJSON<NamedLoop[]>(key);
   return Array.isArray(p) && p.every((n) => n && typeof n.name === "string" && Number.isFinite(n.a) && Number.isFinite(n.b)) ? p : null;
@@ -92,7 +123,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const engineRef = useRef<Engine | null>(null);
   if (!engineRef.current) engineRef.current = new Engine();
   const engine = engineRef.current;
-  const total = SONG.bars.length * 4;
   // "Resume loop" starts on the first bar of the saved loop, not at the top of the song.
   const startBar = start?.loop?.a ?? 0;
 
@@ -100,6 +130,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const cKey = chartKey(title);
   const lKey = loopsKey(title);
   const [bars, setBars] = useState<Bar[]>(() => loadChart(cKey, SONG.bars));
+  const total = bars.length * 4;
   const [past, setPast] = useState<Bar[][]>([]);
   const [future, setFuture] = useState<Bar[][]>([]);
   const [editing, setEditing] = useState<{ bar: number; cell: number } | null>(null);
@@ -184,13 +215,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const [log, setLog] = useState<LogEntry[]>([{ t: 0, msg: "Project opened — analysis pipeline queued", kind: "info" }]);
   const t0Ref = useRef(Date.now());
 
-  // ---- analysis (simulated progress; the real pipeline is a separate process)
-  const [procMode, setProcMode] = useState<"gpu" | "light">(prefs.mode);
-  const [quality, setQuality] = useState<"fast" | "best">(prefs.quality);
-  const [progress, setProgress] = useState<Record<string, number>>({ stems: 0, notes: 0, sections: 0, lyrics: 0 });
-  const [failedStages, setFailedStages] = useState<string[]>([]);
+  // ---- real analysis (local Python pipeline via analysis/server.py)
+  const [serverOk, setServerOk] = useState<boolean | null>(null);
+  const [job, setJob] = useState<JobView | null>(null);
+  const [analysis, setAnalysis] = useState<SongAnalysis | null>(null);
+  const [audioState, setAudioState] = useState<"none" | "loading" | "ready" | "error">("none");
+  const [wave, setWave] = useState<number[] | null>(null);
+  const [keyMode, setKeyMode] = useState<"major" | "minor">("major");
   const instrument = prefs.instrument;
-  const analysing = BG_STAGES.find((s) => (progress[s] ?? 0) < 100 && !failedStages.includes(s));
 
   // ---- MIDI input (free-play keys & control links)
   const [midiStatus, setMidiStatus] = useState("No MIDI keyboard connected · use the keys on screen");
@@ -203,7 +235,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     return list;
   }, [bars, total]);
 
-  const keyPc = (SONG.keyPc + semis + 120) % 12;
+  const songKeyPc = analysis?.key ? Math.max(0, pcOf(analysis.key.key)) : SONG.keyPc;
+  const keyPc = (songKeyPc + semis + 120) % 12;
+  const bpm = analysis?.bpm ?? SONG.bpm;
   const flats = prefersFlats(keyPc);
   const disp = useCallback(
     (name: string) => transposeChord(simple ? simplifyChord(name) : name, semis, flats),
@@ -221,7 +255,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     }));
     return [...map.values()].sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
   }, [bars, semis, capo, simple, flats]);
-  const stemsReady = progress.stems >= 100;
+  // Synth stems are always available on the demo song; real stems need Demucs.
+  const stemsReady = analysis ? analysis.hasStems : true;
+  const stemsPct = stemsReady ? 100 : 0;
   // Chord-change markers for the timeline: one tick wherever the sounding chord name changes.
   const chordMarks = useMemo(() => {
     const out: { beat: number; name: string }[] = [];
@@ -232,7 +268,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     });
     return out;
   }, [events, disp]);
-  const done = (s: string) => (progress[s] ?? 0) >= 100;
   const anySolo = Object.values(stems).some((s) => s.solo);
   const gainOf = (id: StemId) => {
     const s = stems[id];
@@ -242,7 +277,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // ---- live mirrors for imperative / long-lived handlers
   const live = useRef({} as any);
-  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback };
+  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null };
   const posRef = useRef(startBar * 4);
 
   const countRef = useRef({ n: 0, acc: 0, active: false });
@@ -267,7 +302,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // Per-frame visuals are written straight to the DOM (transform only) so React never re-renders at 60fps.
   const paint = (p: number) => {
-    if (timeRef.current) timeRef.current.textContent = fmt((p * 60) / SONG.bpm);
+    if (timeRef.current) timeRef.current.textContent = fmt((p * 60) / live.current.bpm);
     if (headRef.current) headRef.current.style.transform = `translate3d(${(p % 4) * 25}cqw,0,0)`;
   };
 
@@ -282,6 +317,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     (Object.keys(stems) as StemId[]).forEach((id) => engine.setStem(id, gainOf(id)));
   }, [stems, anySolo, engine]);
 
+  // Practice speed applies to any decoded audio already playing.
+  useEffect(() => { engine.setBufferRate(speed / 100); }, [speed, engine]);
+
+  // Re-check the analysis server whenever its panel is opened.
+  useEffect(() => {
+    if (leftTab === "analysis") health().then(setServerOk);
+  }, [leftTab]);
+
   useEffect(() => () => engine.dispose(), [engine]);
 
   // Detach MIDI listeners on unmount so a closed project can never trigger the old engine.
@@ -294,62 +337,127 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     } catch { /* access already gone */ }
   }, []);
 
-  // ---- analysis simulation: the timer only runs while a background stage is unfinished
-  const failedRef = useRef<string[]>([]);
-  failedRef.current = failedStages;
-  const stageActive = (s: string, p: Record<string, number>) => (p[s] ?? 0) < 100 && !failedRef.current.includes(s);
-  const anyPending = BG_STAGES.some((s) => stageActive(s, progress));
-  const reanalyse = useCallback(() => { setFailedStages([]); setProgress({ stems: 0, notes: 0, sections: 0, lyrics: 0 }); }, []);
-  const retryStage = useCallback((id: string) => setFailedStages((f) => f.filter((x) => x !== id)), []);
-  // Demo hook: mark the currently running (or next queued) stage as failed so the
-  // failed/retry UI can be exercised without a real model pipeline.
-  const simulateFail = useCallback(() => {
-    setProgress((p) => {
-      const target = BG_STAGES.find((s) => (p[s] ?? 0) < 100 && !failedRef.current.includes(s));
-      if (target) setFailedStages((f) => (f.includes(target) ? f : [...f, target]));
-      return p;
-    });
-  }, []);
-  useEffect(() => {
-    if (!anyPending) return;
-    const t = window.setInterval(() => {
-      setProgress((p) => {
-        const cur = BG_STAGES.find((s) => stageActive(s, p));
-        if (!cur) return p;
-        const mul = (procMode === "light" ? 1.8 : 1) * (quality === "best" ? 1.5 : 1);
-        return { ...p, [cur]: Math.min(100, p[cur] + 100 / ((BG_BASE_MS[cur] * mul) / TICK)) };
-      });
-    }, TICK);
-    return () => window.clearInterval(t);
-  }, [anyPending, procMode, quality]);
+  // ---- real analysis: local Python pipeline (analysis/server.py on :8765)
+  const analysisKey = `practice-room.analysis.${title}`;
+  const jobLogRef = useRef({ id: "", n: 0 });
 
-  // ---- analysis log: diff stage progress and record transitions
-  const prevProg = useRef<Record<string, number>>({ ...progress });
-  const prevFailed = useRef<string[]>([]);
-  useEffect(() => {
-    const add: LogEntry[] = [];
-    const t = (Date.now() - t0Ref.current) / 1000;
-    STAGES.forEach((s) => {
-      const pct = progress[s.id] ?? 0;
-      const was = prevProg.current[s.id] ?? 0;
-      const failed = failedStages.includes(s.id);
-      if (pct === 0 && was === 0 && analysing === s.id) add.push({ t, msg: `${s.label} started — ${s.tool}`, kind: "info" });
-      if (!failed && was < 100 && pct >= 100) add.push({ t, msg: `${s.label} finished — ${s.tool}`, kind: "ok" });
-      if (failed && !prevFailed.current.includes(s.id)) add.push({ t, msg: `${s.label} failed — ${s.tool} reported an error`, kind: "err" });
-      if (!failed && prevFailed.current.includes(s.id) && pct < 100) add.push({ t, msg: `${s.label} retry queued`, kind: "info" });
-    });
-    if (add.length) setLog((l) => [...l.slice(-199), ...add]);
-    prevProg.current = { ...progress };
-    prevFailed.current = [...failedStages];
+  const feedJobLog = (j: JobView) => {
+    if (jobLogRef.current.id !== j.id) { jobLogRef.current = { id: j.id, n: 0 }; setLog([]); }
+    const fresh = j.log.slice(jobLogRef.current.n);
+    jobLogRef.current.n = j.log.length;
+    if (fresh.length) {
+      const t = (Date.now() - t0Ref.current) / 1000;
+      setLog((l) => [...l.slice(-199), ...fresh.map((msg) => ({
+        t, msg, kind: /error|failed|traceback/i.test(msg) ? ("err" as const) : ("info" as const),
+      }))]);
+    }
+  };
+
+  // Decode the source mix + stems into the engine and activate the results.
+  const applyAnalysis = useCallback(async (sa: SongAnalysis) => {
+    setAnalysis(sa);
+    setKeyMode(sa.key?.mode === "minor" ? "minor" : "major");
+    engine.stopBuffers();
+    audioPlanRef.current = { anchored: false, finished: false, plan: null };
+    if (sa.bars && sa.bars.length) {
+      setPast([]); setFuture([]); setBars(sa.bars);
+      writeJSON(chartKey(`file:${sa.audioName}`), sa.bars);
+      seekBeat(0);
+    }
+    writeJSON(analysisKey, sa.jobId);
+    setAudioState("loading");
+    try {
+      engine.init();
+      const ctx = engine.ctx!;
+      const decode = async (url: string) => {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`${r.status}`);
+        return ctx.decodeAudioData(await r.arrayBuffer());
+      };
+      const mix = await decode(sa.sourceUrl);
+      engine.setMixBuffer(mix);
+      setWave(peaksFromBuffer(mix, 480));
+      engine.stemBufs = {};
+      for (const [id, url] of Object.entries(sa.stemUrls)) {
+        try { engine.setStemBuffer(id as StemId, await decode(url)); } catch { /* skip undecodable stem */ }
+      }
+      setAudioState("ready");
+      const t = (Date.now() - t0Ref.current) / 1000;
+      setLog((l) => [...l.slice(-199), { t, msg: `Audio loaded — ${sa.audioName}${sa.hasStems ? " (stems ready)" : " (mix only)"}`, kind: "ok" }]);
+    } catch {
+      setAudioState("error");
+      const t = (Date.now() - t0Ref.current) / 1000;
+      setLog((l) => [...l.slice(-199), { t, msg: "Audio decode failed — analysis results are loaded but playback uses the synth backing.", kind: "err" }]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress, failedStages, analysing]);
+  }, [engine, analysisKey]);
+
+  const onStartJob = useCallback(async (file: File, steps: RealStepId[]) => {
+    setAnalysis(null);
+    setWave(null);
+    engine.setMixBuffer(null);
+    engine.stemBufs = {};
+    engine.stopBuffers();
+    audioPlanRef.current = { anchored: false, finished: false, plan: null };
+    setAudioState("none");
+    setJob(null);
+    try {
+      const j = await startJob(file, steps);
+      setJob(j);
+      feedJobLog(j);
+    } catch (e) {
+      const t = (Date.now() - t0Ref.current) / 1000;
+      setLog((l) => [...l.slice(-199), { t, msg: `Analysis failed to start — ${e instanceof Error ? e.message : e}`, kind: "err" }]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine]);
+
+  // Server health + restore the last analysed job for this song.
+  useEffect(() => {
+    let dead = false;
+    health().then((ok) => { if (!dead) setServerOk(ok); });
+    const saved = readJSON<string>(analysisKey);
+    if (saved) {
+      getJob(saved)
+        .then(async (j) => {
+          if (dead) return;
+          setJob(j);
+          feedJobLog(j);
+          if (j.state === "done") await applyAnalysis(await loadResults(j));
+        })
+        .catch(() => { try { localStorage.removeItem(analysisKey); } catch { /* noop */ } });
+    }
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Poll the running job; apply results when it finishes.
+  const appliedJob = useRef("");
+  useEffect(() => {
+    if (!job || job.state === "done" || job.state === "error") return;
+    const t = window.setInterval(async () => {
+      try {
+        const j = await getJob(job.id);
+        setJob(j);
+        feedJobLog(j);
+        if (j.state === "done" && appliedJob.current !== j.id) {
+          appliedJob.current = j.id;
+          await applyAnalysis(await loadResults(j));
+        }
+      } catch { /* transient poll failure */ }
+    }, 1000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job?.id, job?.state]);
 
   // ---- editing
+  // Analysed songs keep their own chart; the demo song uses the title key.
+  const saveKey = analysis ? chartKey(`file:${analysis.audioName}`) : cKey;
   const commit = (next: Bar[]) => {
     setPast((p) => [...p.slice(-49), bars]);
     setFuture([]);
     setBars(next);
-    writeJSON(cKey, next);
+    writeJSON(saveKey, next);
   };
   const undo = () => {
     if (!past.length) return;
@@ -357,7 +465,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const prev = past[past.length - 1];
     setBars(prev);
     setPast(past.slice(0, -1));
-    writeJSON(cKey, prev);
+    writeJSON(saveKey, prev);
   };
   const redo = () => {
     if (!future.length) return;
@@ -365,7 +473,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const next = future[0];
     setBars(next);
     setFuture(future.slice(1));
-    writeJSON(cKey, next);
+    writeJSON(saveKey, next);
   };
   const startEdit = (bar: number, cell: number) => {
     if (simple) return;
@@ -396,11 +504,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const onBeatAt = (b: number, t: number) => {
     const L = live.current;
     if (L.metro) engine.click(b % 4 === 0, t);
-    // MIDI playback is opt-in: with it off, the playhead, chart and practice tools stay silent.
-    if (!L.midiPlayback || !engine.ctx) return;
+    // Real analysed audio replaces the synth backing; the metronome click stays.
+    if (L.realAudio || !L.midiPlayback || !engine.ctx) return;
     const ev = L.events.find((e: any) => e.start <= b && b < e.end);
     if (!ev) return;
-    const bd = 60 / (SONG.bpm * (L.speed / 100));
+    const bd = 60 / (L.bpm * (L.speed / 100));
     const name = L.disp(ev.name);
     const pcs = chordTones(name);
     const near = (pc: number, base: number) => base + ((pc - (base % 12) + 12) % 12);
@@ -416,23 +524,31 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   // Lookahead scheduler: rAF stops in hidden tabs, so beats are queued ~1.2 s
   // ahead on the audio clock from both the frame loop and a backup interval.
   const schedRef = useRef({ nextBeat: 0, nextT: 0 });
-  const beatSeconds = () => 60 / (SONG.bpm * (live.current.speed / 100));
+  const beatSeconds = () => 60 / (live.current.bpm * (live.current.speed / 100));
   const LOOKAHEAD_S = 1.2;
 
   const pumpScheduler = () => {
     const ctx = engine.ctx;
-    if (!ctx || !playingRef.current || countRef.current.active) return;
+    if (!ctx || ctx.state !== "running" || !playingRef.current || countRef.current.active) return;
     const L = live.current;
     let { nextBeat: bi, nextT: t } = schedRef.current;
     const bd = beatSeconds();
+    // Fast-forward past beats whose slot was missed (e.g. after a resume) so
+    // nothing bursts — the playhead position is authoritative anyway.
+    if (t < ctx.currentTime - 0.05) {
+      const skip = Math.ceil((ctx.currentTime - t) / bd);
+      bi += skip;
+      t += skip * bd;
+    }
     for (let guard = 0; t < ctx.currentTime + LOOKAHEAD_S && guard < 1024; guard++) {
       if (L.loopOn && L.loop && bi >= (L.loop.b + 1) * 4) bi = L.loop.a * 4;
-      if (bi >= total) break;
+      if (bi >= L.total) break;
       onBeatAt(bi, t);
       bi += 1;
       t += bd;
     }
     schedRef.current = { nextBeat: bi, nextT: t };
+    ensureAudio();
   };
 
   // Re-anchor the scheduler after seeks, play start and count-in end.
@@ -440,8 +556,89 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const ctx = engine.ctx;
     if (!ctx) return;
     const p = posRef.current;
-    const bi = Math.min(Math.ceil(p - 1e-6), total);
+    const bi = Math.min(Math.ceil(p - 1e-6), live.current.total);
     schedRef.current = { nextBeat: bi, nextT: ctx.currentTime + Math.max(0, bi - p) * beatSeconds() };
+  };
+
+  /* ---- decoded audio playback ----
+     Real stems (or the mix) are scheduled on the audio clock in "passes" that
+     mirror the transport: a pass runs from the current beat to the loop end (or
+     song end), then the next pass is queued just ahead — the same lookahead
+     pattern as the synth scheduler, so it survives hidden windows. */
+  type AudioPass = { time: number; off: number; dur: number; endBeat: number };
+  const audioPlanRef = useRef<{ anchored: boolean; finished: boolean; plan: AudioPass | null }>({ anchored: false, finished: false, plan: null });
+  const resetAudioPlan = () => { audioPlanRef.current = { anchored: false, finished: false, plan: null }; };
+
+  // Song seconds at a (fractional) beat index, interpolating detected beat times.
+  const secAtBeat = (b: number): number => {
+    const A = live.current.beatTimes as number[] | null;
+    if (!A || A.length < 2) return (b * 60) / live.current.bpm;
+    const i = clamp(Math.floor(b), 0, A.length - 1);
+    const f = clamp(b - i, 0, 1);
+    const a = A[i], c = A[Math.min(i + 1, A.length - 1)];
+    return a + (c - a) * f;
+  };
+
+  const startAudioPass = (off: number, dur: number, when: number) => {
+    const rate = live.current.speed / 100;
+    if (engine.hasStemBuffers()) {
+      (["drums", "bass", "other", "vocals"] as StemId[]).forEach((id) => {
+        const buf = engine.stemBufs[id];
+        if (buf) engine.startBuffer(buf, when, off, dur, engine.buses[id], rate);
+      });
+    } else if (engine.mixBuf) {
+      engine.startBuffer(engine.mixBuf, when, off, dur, engine.master, rate);
+    }
+  };
+
+  const ensureAudio = () => {
+    const ctx = engine.ctx;
+    if (!ctx || !playingRef.current || countRef.current.active || !live.current.realAudio) return;
+    const st = audioPlanRef.current;
+    if (st.finished) return;
+    const horizon = ctx.currentTime + LOOKAHEAD_S;
+    const L = live.current;
+    if (!st.anchored) {
+      st.anchored = true;
+      const endB = L.loopOn && L.loop ? (L.loop.b + 1) * 4 : L.total;
+      const sb = clamp(Math.ceil(posRef.current - 1e-6), 0, Math.max(0, endB - 0.001));
+      if (sb < endB - 0.001) {
+        st.plan = {
+          time: ctx.currentTime + (sb - posRef.current) * beatSeconds(),
+          off: secAtBeat(sb),
+          dur: Math.max(0.05, secAtBeat(endB) - secAtBeat(sb)),
+          endBeat: endB,
+        };
+      } else st.finished = true;
+    }
+    let plan = st.plan;
+    let guard = 0;
+    while (plan && plan.time < horizon && guard++ < 32) {
+      startAudioPass(plan.off, plan.dur, plan.time);
+      const L2 = live.current;
+      if (L2.loopOn && L2.loop) {
+        const a = L2.loop.a * 4, b = (L2.loop.b + 1) * 4;
+        plan = {
+          time: ctx.currentTime + Math.max(0, b - posRef.current) * beatSeconds(),
+          off: secAtBeat(a),
+          dur: Math.max(0.05, secAtBeat(b) - secAtBeat(a)),
+          endBeat: b,
+        };
+      } else if (plan.endBeat < L2.total - 0.001 && posRef.current < L2.total - 0.001) {
+        // Loop was switched off mid-pass: continue linearly to the song end.
+        const sb = clamp(Math.ceil(posRef.current - 1e-6), 0, L2.total - 0.001);
+        plan = {
+          time: ctx.currentTime + Math.max(0, sb - posRef.current) * beatSeconds(),
+          off: secAtBeat(sb),
+          dur: Math.max(0.05, secAtBeat(L2.total) - secAtBeat(sb)),
+          endBeat: L2.total,
+        };
+      } else {
+        st.finished = true;
+        plan = null;
+      }
+    }
+    st.plan = plan;
   };
 
   // ---- MIDI input & control links
@@ -544,15 +741,18 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (!playing) return;
     let raf = 0;
     // Position is integrated from the AudioContext clock, so playback keeps
-    // accurate time even when rAF is throttled or the window is hidden.
-    let last = engine.ctx?.currentTime ?? performance.now() / 1000;
+    // accurate time even when rAF is throttled or the window is hidden. A
+    // suspended context (autoplay-blocked) has a frozen clock — fall back to
+    // the rAF timestamp so the playhead still moves.
+    const ctxRunning = () => engine.ctx?.state === "running";
+    let last = ctxRunning() ? engine.ctx!.currentTime : performance.now() / 1000;
     const iv = window.setInterval(pumpScheduler, 300);
     const frame = (ts: number) => {
       const L = live.current;
-      const now = engine.ctx?.currentTime ?? ts / 1000;
+      const now = ctxRunning() ? engine.ctx!.currentTime : ts / 1000;
       const dt = Math.min(30, Math.max(0, now - last));
       last = now;
-      const bd = 60 / (SONG.bpm * (L.speed / 100));
+      const bd = 60 / (L.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
       pumpScheduler();
 
@@ -585,7 +785,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         }
       }
 
-      if (p >= total) {
+      if (p >= L.total) {
         p = 0;
         setPlaying(false);
         posRef.current = 0;
@@ -614,21 +814,29 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     shownBeat.current = bar * 4;
     paint(bar * 4);
     setPos(bar * 4);
-    if (playingRef.current) resyncScheduler();
+    if (playingRef.current) {
+      engine.stopBuffers();
+      resetAudioPlan();
+      resyncScheduler();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [engine]);
 
   // Beat-precise seek for the timeline (bar granularity is kept for the chart).
   const seekBeat = useCallback((beat: number) => {
-    const b = clamp(Math.floor(beat), 0, total - 0.01);
+    const b = clamp(Math.floor(beat), 0, live.current.total - 0.01);
     posRef.current = b;
     anchor.current = Math.floor(b / 4);
     shownBeat.current = b;
     paint(b);
     setPos(b);
-    if (playingRef.current) resyncScheduler();
+    if (playingRef.current) {
+      engine.stopBuffers();
+      resetAudioPlan();
+      resyncScheduler();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [total]);
+  }, [engine]);
 
   // Dragging a loop handle on the timeline moves that edge (bar-snapped).
   const loopDrag = useCallback((end: "a" | "b", bar: number) => {
@@ -654,13 +862,16 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (playingRef.current) {
       countRef.current.active = false;
       setCountIn(0);
+      engine.stopBuffers();
+      resetAudioPlan();
       setPlaying(false);
       return;
     }
     const L = live.current;
     // Start the accumulator exactly one beat in so the first click is immediate and the next three are one beat apart.
-    const bd = 60 / (SONG.bpm * (L.speed / 100));
+    const bd = 60 / (L.bpm * (L.speed / 100));
     countRef.current = { n: 0, acc: bd, active: L.countOn };
+    resetAudioPlan();
     resyncScheduler();
     setPlaying(true);
   }, [engine]);
@@ -882,9 +1093,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const diagramName = instrument === "guitar" && capo > 0 ? transposeChord(curName, -capo, flats) : curName;
   const curRoot = chordRoot(curName);
   const beatInBar = Math.floor(pos % 4);
-  const sectionOf = (bi: number) => SONG.sections.find((s) => bi >= s.start && bi < s.start + s.len) ?? SONG.sections[0];
-  const lyricsReady = done("lyrics");
-  const sectionsReady = done("sections");
+  // Sections and lyrics only exist for the bundled demo chart — the real
+  // pipeline detects beats, chords, key and stems, not song structure or words.
+  const sections: Section[] = analysis ? [] : SONG.sections;
+  const sectionOf = (bi: number) => sections.find((s) => bi >= s.start && bi < s.start + s.len) ?? sections[0] ?? { name: "Song", start: 0, len: bars.length };
+  const lyricsReady = !analysis;
+  const sectionsReady = !analysis && sections.length > 0;
 
   const barClick = (bi: number, e: React.MouseEvent) => {
     if (e.shiftKey) {
@@ -927,21 +1141,27 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const run = (id: string) => commands.find((c) => c.id === id)?.run();
   const keyOf = (id: string) => prettyCombo(binds[id] ?? "");
   const toggleSec = (id: string) => setClosedSecs((c) => ({ ...c, [id]: !c[id] }));
-  const effBpm = Math.round((SONG.bpm * speed) / 100);
-  const origKeyName = transposeChord(ROOT_PC_NAMES[SONG.keyPc], 0, flats);
-  const newKeyName = transposeChord(ROOT_PC_NAMES[SONG.keyPc], semis, flats);
-  const keyInfo = semis ? `${origKeyName} major → ${newKeyName} major` : `${newKeyName} major`;
-  const changeProcMode = (m: "gpu" | "light") => {
-    if (m === procMode) return;
-    setProcMode(m);
-    saveSettings({ ...loadSettings(), mode: m });
-    reanalyse();
-  };
-  const changeQuality = (q: "fast" | "best") => {
-    if (q === quality) return;
-    setQuality(q);
-    saveSettings({ ...loadSettings(), quality: q });
-    reanalyse();
+  const effBpm = Math.round((bpm * speed) / 100);
+  const origKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], 0, flats);
+  const newKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], semis, flats);
+  const keyInfo = semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
+  const stemItems = analysis?.hasStems ? REAL_STEM_ITEMS : STEMS;
+  const mixerPct = stemsReady ? 100 : (job?.steps.demucs?.pct ?? 0);
+  const jobStep = job && job.state !== "done" && job.state !== "error"
+    ? REAL_STEPS.find((s) => job.steps[s.id]?.state === "running")
+    : undefined;
+  const resetAnalysis = () => {
+    setAnalysis(null);
+    setWave(null);
+    setAudioState("none");
+    engine.setMixBuffer(null);
+    engine.stemBufs = {};
+    engine.stopBuffers();
+    resetAudioPlan();
+    setPast([]); setFuture([]);
+    setBars(loadChart(cKey, SONG.bars));
+    try { localStorage.removeItem(analysisKey); } catch { /* noop */ }
+    seekBeat(0);
   };
 
   const leftTabs: { id: LeftTab; label: string; icon: IconName }[] = [
@@ -1003,8 +1223,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         </div>
         {ui.showTitlePills && (
         <div className="tb-pills">
-          <span className="pill-tag"><i className="dot blue" />{newKeyName} major{semis ? ` · was ${origKeyName}` : ""}</span>
-          <span className="pill-tag">{SONG.bpm} bpm</span>
+          <span className="pill-tag"><i className="dot blue" />{newKeyName} {keyMode}{semis ? ` · was ${origKeyName}` : ""}</span>
+          <span className="pill-tag">{bpm} bpm</span>
           <span className="pill-tag">4/4</span>
           <span className="pill-tag">{bars.length} bars</span>
         </div>
@@ -1063,13 +1283,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       {leftTab && (
         <SidePanel key={leftTab}
           tab={leftTab} title={title} artist={artist} named={named} loop={loop} loopOn={loopOn} loopName={loopName} setLoopName={setLoopName}
-          saveLoop={saveLoop} loadLoop={loadLoop} deleteLoop={deleteLoop} setSectionLoop={setSectionLoop} sectionsReady={sectionsReady}
-          stemsReady={stemsReady} stemsPct={progress.stems ?? 0} stems={stems} onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
+          saveLoop={saveLoop} loadLoop={loadLoop} deleteLoop={deleteLoop} setSectionLoop={setSectionLoop}
+          sections={sections} sectionsReady={sectionsReady}
+          stemsReady={stemsReady} stemsPct={mixerPct} stemItems={stemItems} stems={stems}
+          onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
           onResizeStart={startResize("side")}
           editMode={editMode} onHidePanel={() => setLeftTab(null)}
-          procMode={procMode} quality={quality} onProcMode={changeProcMode} onQuality={changeQuality}
-          reanalyse={reanalyse} progress={progress} analysing={analysing} failed={failedStages}
-          onRetryStage={retryStage} onSimulateFail={simulateFail}
+          serverOk={serverOk} job={job} analysis={analysis} audioState={audioState}
+          onStartJob={onStartJob} onResetAnalysis={resetAnalysis}
           commands={commands} binds={binds} midiBinds={midiBinds} listening={listening} setListening={startListening} resetBinds={resetBinds}
           openLinker={() => { setListening(null); setLinkerOpen(true); }} exportLinks={exportLinks} />
       )}
@@ -1086,7 +1307,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               <div className="tp-stats">
                 <div className="tp-stat"><span>{countIn ? "Count-in" : "Bar"}</span><b>{countIn ? countIn : curBar + 1}<small>/{countIn ? 4 : bars.length}</small></b></div>
                 <div className="tp-stat"><span>Beat</span><div className="beat-dots">{[0, 1, 2, 3].map((b) => <i key={b} className={b === (countIn ? countIn - 1 : beatInBar) ? "on" : ""} />)}</div></div>
-                <div className="tp-stat tp-time"><span>Time</span><b><u ref={(el) => { timeRef.current = el; if (el) el.textContent = fmt((posRef.current * 60) / SONG.bpm); }}>{fmt(0)}</u><small>/ {fmt((total * 60) / SONG.bpm)}</small></b></div>
+                <div className="tp-stat tp-time"><span>Time</span><b><u ref={(el) => { timeRef.current = el; if (el) el.textContent = fmt((posRef.current * 60) / live.current.bpm); }}>{fmt(0)}</u><small>/ {fmt((total * 60) / bpm)}</small></b></div>
               </div>
             </div>
 
@@ -1097,7 +1318,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                   <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
                   <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
                 </div>
-                <div className="now-meta">{keyInfo} · {SONG.bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
+                <div className="now-meta">{keyInfo} · {bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
               </div>
               {ui.showNowPlayingDiagram && instrument !== "chords" && (
                 <InstrumentDiagram name={diagramName} instrument={instrument} className="now-cd" active />
@@ -1108,7 +1329,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               <button type="button" className={`chip-toggle ${loopOn ? "on" : ""}`} onClick={() => run("loop.toggle")} disabled={!loop} title={`Loop · ${keyOf("loop.toggle")}`} data-command="loop.toggle"><Icon name="loop" size={13} /><span>Loop</span></button>
               <button type="button" className={`chip-toggle ${metro ? "on" : ""}`} onClick={() => run("click.toggle")} title={`Metronome · ${keyOf("click.toggle")}`} data-command="click.toggle"><Icon name="pulse" size={13} /><span>Metronome</span></button>
               <button type="button" className={`chip-toggle ${countOn ? "on" : ""}`} onClick={() => run("countin.toggle")} title={`Count-in · ${keyOf("countin.toggle")}`} data-command="countin.toggle"><Icon name="clock" size={13} /><span>Count-in</span></button>
-              <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Demo backing</span></button>
+              {audioState !== "ready" && (
+                <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Demo backing</span></button>
+              )}
               <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective`}>
                 <button type="button" onClick={() => run("speed.down")} aria-label="Slower by 5%"><Icon name="minus" size={13} /></button>
                 <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>
@@ -1121,10 +1344,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
         {ui.showTimeline && (
         <SeekBar
-          bars={bars.length} total={total} pos={pos} bpm={SONG.bpm}
+          bars={bars.length} total={total} pos={pos} bpm={bpm}
           loop={loop} loopOn={loopOn} named={named}
-          sections={SONG.sections} sectionsReady={sectionsReady}
-          chordMarks={chordMarks} follow={follow}
+          sections={sections} sectionsReady={sectionsReady} sectionsPending={!analysis}
+          chordMarks={chordMarks} follow={follow} wave={wave}
           onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoopCreate={loopCreate}
           onLoadLoop={loadLoop} onSectionLoop={setSectionLoop} />
         )}
@@ -1226,7 +1449,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         </div>
             )}
             {centreTab === "roll" && (
-              <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={SONG.bpm}
+              <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
                 onSeekBeat={seekBeat} follow={follow} />
             )}
             {centreTab === "lyrics" && (
@@ -1242,7 +1465,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                   <span>{splitTab === "roll" ? "Piano roll" : "Lyrics"}</span>
                 </div>
                 {splitTab === "roll" ? (
-                  <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={SONG.bpm}
+                  <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
                     onSeekBeat={seekBeat} follow={follow} />
                 ) : (
                   <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
@@ -1254,7 +1477,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
         {/* ---------- dock ---------- */}
         {dockOpen && (
-          <Dock tab={dockTab} onTab={setDockTab} stemsReady={stemsReady} stemsPct={progress.stems ?? 0}
+          <Dock tab={dockTab} onTab={setDockTab} stemsReady={stemsReady} stemsPct={mixerPct} items={stemItems}
             midiStatus={midiStatus} onConnectMidi={() => { void connectMidi(); }}
             curTones={curTones} curRoot={curRoot} onNote={noteOn}
             stems={stems} onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
@@ -1289,7 +1512,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         <span className="sb">{effBpm} bpm · {speed}%</span>
         <span className="sb hide-sm">{loop ? `${loopOn ? "Loop" : "Loop off"} ${loop.a + 1}–${loop.b + 1}` : "No loop"}</span>
         <span className="sb grow" />
-        <span className="sb hide-md">{analysing ? `${STAGES.find((s) => s.id === analysing)!.label} ${Math.floor(progress[analysing] ?? 0)}%` : failedStages.length ? `${failedStages.length} stage${failedStages.length > 1 ? "s" : ""} failed` : "Analysis complete"}</span>
+        <span className="sb hide-md">{analysis?.audioName ? `${analysis.audioName} · ` : ""}{job && job.state !== "done" && job.state !== "error" ? `Analysing ${jobStep ? `${jobStep.label} ` : ""}${Math.floor(job.steps[jobStep?.id ?? "beats"]?.pct ?? 0)}%` : job?.state === "error" ? "Analysis failed" : analysis ? "Analysis complete" : "Demo chart"}</span>
       </footer>
       )}
 

@@ -23,3 +23,6 @@ logs/
 # Analysis outputs (stems are *.wav-ignored; JSON results are not)
 analysis/test_out/
 *_analysis/
+
+# analysis server job outputs (audio + results)
+analysis/jobs/

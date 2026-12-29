@@ -14,20 +14,6 @@ export const STEMS: { id: StemId; label: string; note: string }[] = [
   { id: "vocals", label: "Vocals", note: "no preview synth" },
 ];
 
-export const STAGES = [
-  { id: "beats", label: "Beats & bars", tool: "Beat This!" },
-  { id: "key", label: "Key", tool: "Chroma profiles" },
-  { id: "chords", label: "Chords", tool: "BTC" },
-  { id: "stems", label: "Split stems", tool: "Demucs" },
-  { id: "notes", label: "Transcribe notes", tool: "Basic Pitch" },
-  { id: "sections", label: "Label sections", tool: "All-In-One" },
-  { id: "lyrics", label: "Lyrics", tool: "Whisper small" },
-] as const;
-
-export const BG_STAGES = ["stems", "notes", "sections", "lyrics"] as const;
-export const BG_BASE_MS = { stems: 1600, notes: 1400, sections: 1200, lyrics: 1600 };
-export const TICK = 250;
-
 export const LO = 48; // C3
 export const HI = 83; // B5
 export const BLACK = new Set([1, 3, 6, 8, 10]);

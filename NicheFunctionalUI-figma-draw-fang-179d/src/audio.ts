@@ -1,6 +1,6 @@
 import { midiFreq } from "./theory";
 
-export type StemId = "drums" | "bass" | "guitar" | "keys" | "vocals";
+export type StemId = "drums" | "bass" | "guitar" | "keys" | "vocals" | "other";
 
 /** Tiny synth that stands in for separated stems in this prototype. */
 export class Engine {
@@ -19,7 +19,7 @@ export class Engine {
     this.master = ctx.createGain();
     this.master.gain.value = 0.8;
     this.master.connect(ctx.destination);
-    (["drums", "bass", "guitar", "keys", "vocals"] as StemId[]).forEach((id) => {
+    (["drums", "bass", "guitar", "keys", "vocals", "other"] as StemId[]).forEach((id) => {
       const g = ctx.createGain();
       g.connect(this.master);
       this.buses[id] = g;
@@ -116,8 +116,42 @@ export class Engine {
     }
   }
 
+  /* ---- decoded audio buffers (real analysis results) ---- */
+  mixBuf: AudioBuffer | null = null;
+  stemBufs: Partial<Record<StemId, AudioBuffer>> = {};
+  private bufSources = new Set<AudioBufferSourceNode>();
+
+  setMixBuffer(b: AudioBuffer | null) { this.mixBuf = b; }
+  setStemBuffer(id: StemId, b: AudioBuffer | null) {
+    if (b) this.stemBufs[id] = b; else delete this.stemBufs[id];
+  }
+  hasStemBuffers() { return Object.keys(this.stemBufs).length > 0; }
+
+  /** Schedule a stretch of an AudioBuffer at an absolute AudioContext time. */
+  startBuffer(buf: AudioBuffer, when: number, offset: number, dur: number, dest: AudioNode, rate = 1) {
+    const ctx = this.ctx!;
+    const s = ctx.createBufferSource();
+    s.buffer = buf;
+    s.playbackRate.value = rate;
+    s.connect(dest);
+    s.start(when, Math.max(0, offset), Math.max(0.01, dur));
+    this.bufSources.add(s);
+    s.onended = () => this.bufSources.delete(s);
+    return s;
+  }
+
+  stopBuffers() {
+    for (const s of [...this.bufSources]) { try { s.stop(); } catch { /* already ended */ } }
+    this.bufSources.clear();
+  }
+
+  setBufferRate(rate: number) {
+    for (const s of this.bufSources) s.playbackRate.value = rate;
+  }
+
   dispose() {
     if (!this.ctx) return;
+    this.stopBuffers();
     try { void this.ctx.close(); } catch { /* already closed */ }
     this.ctx = null;
   }

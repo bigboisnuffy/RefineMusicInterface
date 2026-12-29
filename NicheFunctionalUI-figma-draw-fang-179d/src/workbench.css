@@ -753,3 +753,25 @@
 .insp-diagram { display: flex; align-items: center; justify-content: center; min-height: 64px; padding: 6px 0 2px; }
 .insp-cd .cd, .insp-cd .pkb { width: 118px; height: auto; display: block; }
 .insp-chord-name { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; color: var(--blue-hi); }
+
+/* ---------- real analysis panel ---------- */
+.ana-warn { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; font-size: 11.5px; line-height: 1.5; color: #ff9f0a; }
+.ana-warn svg { flex: none; margin-top: 1px; }
+.ana-warn code { font-size: 10.5px; color: var(--text-2); }
+.ana-steps { display: flex; flex-direction: column; gap: 4px; }
+.ana-step { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); cursor: pointer; font-size: 12.5px; }
+.ana-step input { accent-color: var(--blue); }
+.ana-step-name { flex: 1; display: flex; flex-direction: column; }
+.ana-step-name em { font-style: normal; font-size: 10.5px; color: var(--text-3); }
+.ana-step-state { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ana-step.ok .ana-step-state { color: #30d158; }
+.ana-step.fail .ana-step-state { color: #ff9f0a; }
+.ana-step.run .ana-step-state { color: var(--blue-hi); }
+.ana-done { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 11.5px; color: var(--text-2); }
+.ana-done svg { color: #30d158; flex: none; }
+.ana-done b { color: var(--text); font-weight: 600; }
+.ana-log { margin: 8px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; border-radius: 8px; background: var(--surface-1); border: 1px solid var(--hairline); font-size: 10.5px; line-height: 1.55; color: var(--text-3); white-space: pre-wrap; word-break: break-word; }
+
+/* ---------- timeline waveform ---------- */
+.sb-wave { position: absolute; left: 0; right: 0; bottom: 0; height: 16px; display: flex; align-items: flex-end; gap: 1px; padding: 0 2px; pointer-events: none; opacity: 0.55; }
+.sb-wave i { flex: 1; min-width: 1px; background: var(--blue-hi); border-radius: 1px 1px 0 0; }

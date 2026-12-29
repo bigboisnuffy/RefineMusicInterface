@@ -89,9 +89,9 @@ def main() -> int:
     report: list[dict] = []
 
     # 1. Demucs: 4-stem separation (own subprocess -> torch memory freed after).
-    #    Skipped when the stems already exist and demucs wasn't requested.
+    #    Runs only when requested — stem separation is optional.
     stems_done = all((stems_dir / f"{s}.wav").is_file() for s in STEM_NAMES)
-    if "demucs" in only or not stems_done:
+    if "demucs" in only:
         raw_dir = out / "_demucs_raw"
         elapsed, peak = run_step(
             "demucs",

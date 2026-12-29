@@ -14,6 +14,10 @@ type Props = {
   named: NamedLoop[];
   sections: Section[];
   sectionsReady: boolean;
+  /** false once analysis finished without section data — shows "No sections" instead of "Labelling…". */
+  sectionsPending?: boolean;
+  /** Peak amplitudes 0..1 across the song — only passed once real audio exists. */
+  wave?: number[] | null;
   chordMarks: ChordMark[];
   bpm: number;
   follow: boolean;
@@ -169,12 +173,18 @@ export default function SeekBar(p: Props) {
                 </button>
               );
             }) : (
-              <span className="sb-sec-pending">Labelling sections…</span>
+              <span className="sb-sec-pending">{p.sectionsPending === false ? "No sections detected" : "Labelling sections…"}</span>
             )}
           </div>
 
           {/* track lane: markers, loops, playhead, seek surface */}
           <div className="sb-lane" onPointerDown={laneDown} onPointerMove={laneMove} onPointerUp={laneUp} onPointerLeave={() => setHover(null)}>
+            {/* real-audio waveform, only once decoded audio exists */}
+            {p.wave && p.wave.length > 0 && (
+              <div className="sb-wave" aria-hidden="true">
+                {p.wave.map((v, i) => <i key={i} style={{ height: `${Math.max(6, v * 100)}%` }} />)}
+              </div>
+            )}
             {/* bar separators + numbers */}
             {Array.from({ length: p.bars }, (_, i) => (
               <div key={i} className="sb-barline" style={{ left: i * pxPerBar }}>

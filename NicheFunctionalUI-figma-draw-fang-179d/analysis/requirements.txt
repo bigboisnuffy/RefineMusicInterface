@@ -12,3 +12,6 @@ demucs          # pulls torch + torchaudio
 beat-this       # Beat This! beat tracker (ISMIR 2024)
 transformers    # needed to load the BTC chord model from Hugging Face
 huggingface_hub
+fastapi
+uvicorn[standard]
+python-multipart

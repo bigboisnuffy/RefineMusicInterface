@@ -12,13 +12,15 @@ type MixerProps = {
   stems: StemState;
   onStem: (id: StemId, patch: Partial<StemState[StemId]>) => void;
   gainOf: (id: StemId) => number;
+  items?: { id: StemId; label: string; note: string }[];
 };
 
 /** Stem strips — solo / mute / level. Shared by the bottom dock and the Mixer side panel. */
 export function StemMixer(p: MixerProps) {
+  const items = p.items ?? STEMS;
   return (
     <div className={`dock-body mixer-body ${p.stemsReady ? "" : "locked"}`}>
-      {STEMS.map((s) => {
+      {items.map((s) => {
         const st = p.stems[s.id];
         const audible = p.gainOf(s.id) > 0;
         return (
@@ -37,7 +39,7 @@ export function StemMixer(p: MixerProps) {
           </div>
         );
       })}
-      {!p.stemsReady && <div className="mixer-lock"><Icon name="clock" size={14} />Demucs is splitting stems — the mixer unlocks automatically.</div>}
+      {!p.stemsReady && <div className="mixer-lock"><Icon name="clock" size={14} />{p.stemsPct > 0 && p.stemsPct < 100 ? "Demucs is splitting stems — the mixer unlocks automatically." : "Run stem separation in the Analysis panel to unlock the mixer."}</div>}
     </div>
   );
 }

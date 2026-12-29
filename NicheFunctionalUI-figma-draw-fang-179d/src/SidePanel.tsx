@@ -1,11 +1,13 @@
+import { useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { StemId } from "./audio";
-import { PLAYLIST, SECTION_TONE, SONG, type Section } from "./song";
+import { PLAYLIST, SECTION_TONE, type Section } from "./song";
 import type { ControlCommand, KeyBinds, MidiBinds } from "./controls";
 import { prettyCombo } from "./controls";
 import { Icon } from "./ui";
 import { StemMixer } from "./Dock";
-import { STAGES, type LeftTab, type NamedLoop, type StemState } from "./workbench";
+import { STEMS, type LeftTab, type NamedLoop, type StemState } from "./workbench";
+import { REAL_STEPS, type JobView, type RealStepId, type SongAnalysis } from "./analysis";
 
 type Props = {
   tab: LeftTab;
@@ -20,25 +22,23 @@ type Props = {
   loadLoop: (n: NamedLoop) => void;
   deleteLoop: (id: number) => void;
   setSectionLoop: (s: Section) => void;
+  sections: Section[];
   sectionsReady: boolean;
   stemsReady: boolean;
   stemsPct: number;
+  stemItems?: { id: StemId; label: string; note: string }[];
   stems: StemState;
   onStem: (id: StemId, patch: Partial<StemState[StemId]>) => void;
   gainOf: (id: StemId) => number;
   onResizeStart?: (e: ReactPointerEvent) => void;
   editMode?: boolean;
   onHidePanel?: () => void;
-  procMode: "gpu" | "light";
-  quality: "fast" | "best";
-  onProcMode: (m: "gpu" | "light") => void;
-  onQuality: (q: "fast" | "best") => void;
-  reanalyse: () => void;
-  progress: Record<string, number>;
-  analysing?: string;
-  failed?: string[];
-  onRetryStage?: (id: string) => void;
-  onSimulateFail?: () => void;
+  serverOk: boolean | null;
+  job: JobView | null;
+  analysis: SongAnalysis | null;
+  audioState: "none" | "loading" | "ready" | "error";
+  onStartJob: (file: File, steps: RealStepId[]) => void;
+  onResetAnalysis?: () => void;
   commands: ControlCommand[];
   binds: KeyBinds;
   midiBinds: MidiBinds;
@@ -55,12 +55,19 @@ const TAB_LABEL: Record<LeftTab, string> = {
 };
 
 export default function SidePanel(p: Props) {
+  const runningStep = p.job && p.job.state !== "done" && p.job.state !== "error"
+    ? REAL_STEPS.find((s) => p.job!.steps[s.id]?.state === "running")
+    : undefined;
   const badge =
     p.tab === "songs" ? `${PLAYLIST.length}`
       : p.tab === "loops" ? `${p.named.length} saved`
-        : p.tab === "sections" ? `${SONG.sections.length}`
+        : p.tab === "sections" ? `${p.sections.length}`
           : p.tab === "mixer" ? (p.stemsReady ? "Ready" : `${Math.floor(p.stemsPct)}%`)
-            : p.tab === "analysis" ? (p.failed?.length ? `${p.failed.length} failed` : p.analysing ? `${Math.floor(p.progress[p.analysing] ?? 0)}%` : "Complete")
+            : p.tab === "analysis"
+              ? p.serverOk === false ? "Offline"
+                : p.job?.state === "error" ? "Failed"
+                  : runningStep ? `${Math.floor(p.job?.steps[runningStep.id]?.pct ?? 0)}%`
+                    : p.analysis ? "Loaded" : "Idle"
               : `${p.commands.length} actions`;
 
   const queued = PLAYLIST.filter((s) => s.title !== p.title);
@@ -134,7 +141,7 @@ export default function SidePanel(p: Props) {
             <div className="field-label">Sections</div>
             {p.sectionsReady ? (
               <div className="section-list">
-                {SONG.sections.map((s) => {
+                {p.sections.map((s) => {
                   const active = !!p.loop && p.loop.a === s.start && p.loop.b === s.start + s.len - 1;
                   return (
                     <button type="button" key={s.name + s.start} className={`section-row ${active ? "active" : ""}`}
@@ -146,77 +153,17 @@ export default function SidePanel(p: Props) {
                   );
                 })}
               </div>
-            ) : <p className="hint">Sections appear once All-In-One finishes labelling. Chords and beats are already available.</p>}
+            ) : <p className="hint">No sections were detected — this analysis pipeline does not label song sections yet.</p>}
           </div>
         )}
 
         {p.tab === "mixer" && (
           <div className="side-block mixer-panel">
-            <StemMixer stemsReady={p.stemsReady} stemsPct={p.stemsPct} stems={p.stems} onStem={p.onStem} gainOf={p.gainOf} />
+            <StemMixer stemsReady={p.stemsReady} stemsPct={p.stemsPct} stems={p.stems} onStem={p.onStem} gainOf={p.gainOf} items={p.stemItems ?? STEMS} />
           </div>
         )}
 
-        {p.tab === "analysis" && (
-          <>
-            <div className="side-block">
-              <div className="field-label">Processor</div>
-              <div className="choice-row">
-                {(["light", "gpu"] as const).map((m) => (
-                  <button type="button" key={m} className={`choice ${p.procMode === m ? "on" : ""}`} onClick={() => p.onProcMode(m)}>
-                    <b>{m === "light" ? "Light" : "GPU"}</b><span>{m === "light" ? "CPU · low memory" : "NVIDIA card"}</span>
-                  </button>
-                ))}
-              </div>
-              <div className="field-label spaced">Quality</div>
-              <div className="choice-row">
-                {(["fast", "best"] as const).map((q) => (
-                  <button type="button" key={q} className={`choice ${p.quality === q ? "on" : ""}`} onClick={() => p.onQuality(q)}>
-                    <b>{q === "fast" ? "Fast" : "Best"}</b><span>{q === "fast" ? "Quick pass" : "Slower, cleaner"}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="side-block">
-              <div className="field-label">Pipeline</div>
-              <ul className="stages">
-                {STAGES.map((s) => {
-                  const background = (["stems", "notes", "sections", "lyrics"] as string[]).includes(s.id);
-                  const pct = background ? (p.progress[s.id] ?? 0) : 100;
-                  const failed = !!p.failed?.includes(s.id);
-                  const running = background && !failed && pct < 100 && p.analysing === s.id;
-                  const state = pct >= 100 ? "ready" : failed ? "failed" : running ? "running" : "waiting";
-                  const stateLabel = state === "ready" ? "Ready" : state === "failed" ? "Failed" : state === "running" ? `${Math.floor(pct)}%` : "Waiting";
-                  return (
-                    <li key={s.id} className={state === "ready" ? "ok" : state === "running" ? "run" : state === "failed" ? "fail" : ""}>
-                      <span className="st-icon">
-                        {state === "ready" ? <Icon name="check" size={12} />
-                          : state === "running" ? <i className="spinner" />
-                            : state === "failed" ? <Icon name="alert" size={12} />
-                              : <Icon name="clock" size={11} />}
-                      </span>
-                      <span className="st-name">{s.label}<em>{failed ? `${s.tool} · error` : s.tool}</em></span>
-                      <span className="st-pct">{stateLabel}</span>
-                      {state === "failed" && p.onRetryStage && (
-                        <button type="button" className="st-retry" onClick={() => p.onRetryStage!(s.id)}>
-                          <Icon name="reset" size={11} />Retry
-                        </button>
-                      )}
-                      <i className="st-bar" style={{ transform: `scaleX(${pct / 100})` }} />
-                    </li>
-                  );
-                })}
-              </ul>
-              <div className="side-actions">
-                <button type="button" className="btn btn-sm btn-wide" onClick={p.reanalyse}><Icon name="reset" size={14} />Re-run background stages</button>
-                {p.onSimulateFail && (
-                  <button type="button" className="btn btn-sm" onClick={p.onSimulateFail} title="Demo: fail the next unfinished stage">
-                    <Icon name="alert" size={13} />Simulate failure
-                  </button>
-                )}
-              </div>
-            </div>
-          </>
-        )}
+        {p.tab === "analysis" && <AnalysisTab p={p} />}
 
         {p.tab === "controls" && (
           <>
@@ -248,5 +195,91 @@ export default function SidePanel(p: Props) {
         )}
       </div>
     </aside>
+  );
+}
+
+/* ---- real analysis job console ---- */
+
+function AnalysisTab({ p }: { p: Props }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [steps, setSteps] = useState<RealStepId[]>(["demucs", "beats", "chords", "key"]);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const job = p.job;
+  const busy = !!job && job.state !== "done" && job.state !== "error";
+  const stepInfo = (id: RealStepId) => job?.steps[id];
+
+  const toggle = (id: RealStepId) =>
+    setSteps((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+
+  return (
+    <>
+      <div className="side-block">
+        <div className="field-label">Audio file</div>
+        <button type="button" className="btn btn-sm btn-wide" onClick={() => fileRef.current?.click()} disabled={busy}>
+          <Icon name="music" size={14} />{file ? file.name : "Choose audio…"}
+        </button>
+        <input ref={fileRef} type="file" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a" hidden
+          onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        {p.serverOk === false && (
+          <p className="ana-warn"><Icon name="alert" size={12} />Analysis server offline — run <code>python analysis/server.py</code> in the project venv.</p>
+        )}
+        {p.serverOk === true && !p.analysis && !job && (
+          <p className="hint">Demucs stem separation is optional — untick it to analyse beats, chords and key on the mix only.</p>
+        )}
+      </div>
+
+      <div className="side-block">
+        <div className="field-label">Steps</div>
+        <div className="ana-steps">
+          {REAL_STEPS.map((s) => {
+            const info = stepInfo(s.id);
+            const on = steps.includes(s.id);
+            return (
+              <label key={s.id} className={`ana-step ${info?.state === "done" ? "ok" : info?.state === "failed" ? "fail" : info?.state === "running" ? "run" : ""}`}>
+                <input type="checkbox" checked={on} disabled={busy || (!!info && info.state !== "queued" && info.state !== "failed")}
+                  onChange={() => toggle(s.id)} />
+                <span className="ana-step-name">{s.label}<em>{s.tool}{s.optional ? " · optional" : ""}</em></span>
+                <span className="ana-step-state">
+                  {info?.state === "done" ? `${info.seconds?.toFixed(0)}s`
+                    : info?.state === "failed" ? "Failed"
+                      : info?.state === "running" ? `${Math.floor(info.pct ?? 0)}%`
+                        : info?.state === "queued" ? "Queued" : ""}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        <div className="side-actions">
+          <button type="button" className="btn btn-sm btn-accent-soft btn-wide"
+            disabled={!file || p.serverOk !== true || busy || !steps.length}
+            onClick={() => file && p.onStartJob(file, steps)}>
+            <Icon name="play" size={14} />{busy ? "Analysing…" : "Run analysis"}
+          </button>
+        </div>
+        {job?.state === "error" && <p className="ana-warn"><Icon name="alert" size={12} />{job.error}</p>}
+        {p.audioState === "loading" && <p className="hint">Loading audio into the player…</p>}
+        {p.audioState === "error" && <p className="ana-warn"><Icon name="alert" size={12} />Could not decode the audio file.</p>}
+        {p.analysis && (
+          <p className="ana-done"><Icon name="check" size={12} />
+            Loaded <b>{p.analysis.audioName}</b>
+            {p.analysis.bpm ? ` · ${p.analysis.bpm} bpm` : ""}
+            {p.analysis.key ? ` · ${p.analysis.key.key} ${p.analysis.key.mode}` : ""}
+            {p.analysis.hasStems ? " · stems ready" : ""}
+          </p>
+        )}
+        {p.analysis && p.onResetAnalysis && (
+          <button type="button" className="btn btn-sm btn-wide" onClick={p.onResetAnalysis} disabled={busy}>
+            <Icon name="back" size={14} />Back to demo chart
+          </button>
+        )}
+      </div>
+
+      {job && job.log.length > 0 && (
+        <div className="side-block">
+          <div className="field-label">Log</div>
+          <pre className="ana-log">{job.log.slice(-30).join("\n")}</pre>
+        </div>
+      )}
+    </>
   );
 }
