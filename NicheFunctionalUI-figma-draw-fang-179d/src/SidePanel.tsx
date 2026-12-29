@@ -27,6 +27,8 @@ type Props = {
   onStem: (id: StemId, patch: Partial<StemState[StemId]>) => void;
   gainOf: (id: StemId) => number;
   onResizeStart?: (e: ReactPointerEvent) => void;
+  editMode?: boolean;
+  onHidePanel?: () => void;
   procMode: "gpu" | "light";
   quality: "fast" | "best";
   onProcMode: (m: "gpu" | "light") => void;
@@ -70,6 +72,9 @@ export default function SidePanel(p: Props) {
       <div className="panel-head">
         <span>{TAB_LABEL[p.tab]}</span>
         <span className="panel-badge">{badge}</span>
+        {p.editMode && p.onHidePanel && (
+          <button type="button" className="icon-btn panel-hide" onClick={p.onHidePanel} aria-label={`Hide ${TAB_LABEL[p.tab]} panel`} title="Hide panel"><Icon name="x" size={14} /></button>
+        )}
       </div>
       <div className="panel-scroll" key={p.tab}>
         {p.tab === "songs" && (

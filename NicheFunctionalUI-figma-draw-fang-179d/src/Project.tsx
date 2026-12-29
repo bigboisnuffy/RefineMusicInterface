@@ -13,9 +13,11 @@ import {
 } from "./controls";
 import { Icon, Segmented, type IconName } from "./ui";
 import {
-  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, fmt, HI, LO, ROOT_PC_NAMES, STAGES, TICK,
+  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
+  ROOT_PC_NAMES, saveCustomPreset, STAGES, TICK,
   loadLayout, saveLayout,
-  type CentreTab, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName, type SplitTab, type StemState,
+  type CentreTab, type CustomPreset, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName,
+  type SplitTab, type StemState,
 } from "./workbench";
 import SidePanel from "./SidePanel";
 import Dock, { type LogEntry } from "./Dock";
@@ -116,7 +118,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       inspectorOpen: noInsp ? false : (saved.inspectorOpen ?? true),
     };
   });
-  const { leftTab, inspectorOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW } = layout;
+  const { leftTab, inspectorOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW, perRow, railOrder, editMode } = layout;
   const setL = useCallback((patch: Partial<LayoutPref> | ((l: LayoutPref) => Partial<LayoutPref>)) =>
     setLayout((l) => ({ ...l, ...(typeof patch === "function" ? patch(l) : patch) })), []);
   const setLeftTab = useCallback((v: LeftTab | null | ((t: LeftTab | null) => LeftTab | null)) =>
@@ -128,13 +130,15 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const setDockTab = useCallback((v: DockTab) => setL({ dockTab: v }), [setL]);
   useEffect(() => { saveLayout(layout); }, [layout]);
   const [closedSecs, setClosedSecs] = useState<Record<string, boolean>>({});
-  const [perRow, setPerRow] = useState(4);
+  const setPerRow = useCallback((v: number | ((x: number) => number)) =>
+    setL((l) => ({ perRow: typeof v === "function" ? v(l.perRow) : v })), [setL]);
   const [follow, setFollow] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [ui, setUi] = useState<UiCustomization>(loadCustomization);
   const [customOpen, setCustomOpen] = useState(false);
+  const [customPresets, setCustomPresets] = useState<CustomPreset[]>(loadCustomPresets);
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
   const [linkerOpen, setLinkerOpen] = useState(false);
@@ -619,6 +623,29 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // ---- workspace presets & panel resizing
   const applyPreset = (name: PresetName) => setL(LAYOUT_PRESETS[name]);
+  const applyCustomPreset = (p: CustomPreset) => setL({ ...p.pref, editMode: false });
+  const saveCurrentPreset = () => {
+    const name = window.prompt("Name this layout", "My layout");
+    if (name === null) return;
+    setCustomPresets(saveCustomPreset(name, layout));
+  };
+  const removeCustomPreset = (id: string) => setCustomPresets(deleteCustomPreset(id));
+  const resetLayout = () => setL({ ...DEFAULT_LAYOUT, editMode: false });
+  // Drag-to-reorder the activity rail while Edit layout is on.
+  const railDrag = useRef<LeftTab | null>(null);
+  const moveRailTab = (target: LeftTab, e: React.DragEvent) => {
+    const from = railDrag.current;
+    if (!from || from === target) return;
+    const order = [...railOrder];
+    const fi = order.indexOf(from), ti = order.indexOf(target);
+    if (fi < 0 || ti < 0) return;
+    order.splice(fi, 1);
+    // Insert before or after the hovered button depending on pointer side.
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    order.splice(order.indexOf(target) + (before ? 0 : 1), 0, from);
+    setL({ railOrder: order });
+  };
   const startResize = (which: "side" | "insp") => (e: React.PointerEvent) => {
     e.preventDefault();
     const x0 = e.clientX;
@@ -709,6 +736,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     { id: "layout.practice", label: "Layout: Practice", description: "Chords only, inspector open, dock closed.", group: "Layout", run: () => applyPreset("practice") },
     { id: "layout.edit", label: "Layout: Edit", description: "Chords + piano roll split, analysis dock open.", group: "Layout", run: () => applyPreset("edit") },
     { id: "layout.perform", label: "Layout: Perform", description: "Lyrics + chords, keyboard dock, panels hidden.", group: "Layout", run: () => applyPreset("perform") },
+    { id: "layout.editMode", label: "Edit layout", description: "Toggle layout editing: drag rail icons to reorder, drag panel edges to resize, hide panels, save presets.", group: "Layout", run: () => setL((l) => ({ editMode: !l.editMode })) },
+    { id: "layout.reset", label: "Reset layout", description: "Restore the default panel arrangement, sizes and tabs.", group: "Layout", run: resetLayout },
     { id: "palette.open", label: "Open command palette", description: "Search and run any command.", group: "Layout", run: () => {
       setQuery(""); setSel(0); setLinkerOpen(false); setSheetOpen(false); setPaletteOpen((v) => !v);
     } },
@@ -884,7 +913,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   }
 
   return (
-    <div className={`wb ${leftTab ? "" : "no-left"} ${inspectorOpen ? "" : "no-right"} ${dockOpen ? "" : "no-dock"} ${ui.showStatusBar ? "" : "no-status"}`}
+    <div className={`wb ${leftTab ? "" : "no-left"} ${inspectorOpen ? "" : "no-right"} ${dockOpen ? "" : "no-dock"} ${ui.showStatusBar ? "" : "no-status"} ${editMode ? "edit" : ""}`}
       style={{ "--side-w": `${sideW}px`, "--insp-w": `${inspW}px` } as React.CSSProperties}>
       {/* ---------- title bar ---------- */}
       <header className="titlebar">
@@ -906,7 +935,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         <button type="button" className="palette-trigger" onClick={() => run("palette.open")} data-command="palette.open">
           <Icon name="search" size={14} /><span>Search commands</span><kbd>{keyOf("palette.open")}</kbd>
         </button>
+        {editMode && (
+          <div className="edit-pill" role="status">
+            <Icon name="sliders" size={13} />
+            <span>Editing layout — drag rail icons to reorder, panel edges to resize</span>
+            <button type="button" className="edit-pill-btn" onClick={saveCurrentPreset}>Save as preset</button>
+            <button type="button" className="edit-pill-btn" onClick={resetLayout}>Reset</button>
+            <button type="button" className="edit-pill-btn primary" onClick={() => setL({ editMode: false })}>Done</button>
+          </div>
+        )}
         <div className="tb-actions">
+          <button type="button" className={`icon-btn ${editMode ? "on" : ""}`} onClick={() => run("layout.editMode")} title={`Edit layout · ${keyOf("layout.editMode")}`} aria-label="Edit layout" aria-pressed={editMode} data-command="layout.editMode"><Icon name="sliders" size={16} /></button>
           <button type="button" className="icon-btn" onClick={undo} disabled={!past.length} title={`Undo ${keyOf("edit.undo")}`} aria-label="Undo" data-command="edit.undo"><Icon name="undo" size={16} /></button>
           <button type="button" className="icon-btn" onClick={redo} disabled={!future.length} title={`Redo ${keyOf("edit.redo")}`} aria-label="Redo" data-command="edit.redo"><Icon name="redo" size={16} /></button>
           <span className="vr" />
@@ -918,12 +957,19 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
       {/* ---------- activity rail ---------- */}
       <nav className="rail" aria-label="Panels">
-        {leftTabs.map((t) => (
-          <button type="button" key={t.id} className={`rail-btn ${leftTab === t.id ? "on" : ""}`}
-            onClick={() => setLeftTab(leftTab === t.id ? null : t.id)} title={t.label} aria-label={t.label} aria-pressed={leftTab === t.id}>
-            <Icon name={t.icon} size={19} />
-          </button>
-        ))}
+        {railOrder.map((id) => {
+          const t = leftTabs.find((x) => x.id === id)!;
+          return (
+            <button type="button" key={t.id} className={`rail-btn ${leftTab === t.id ? "on" : ""}`}
+              draggable={editMode}
+              onDragStart={editMode ? (e) => { railDrag.current = t.id; e.dataTransfer.effectAllowed = "move"; } : undefined}
+              onDragOver={editMode ? (e) => { e.preventDefault(); moveRailTab(t.id, e); } : undefined}
+              onDragEnd={() => { railDrag.current = null; }}
+              onClick={() => setLeftTab(leftTab === t.id ? null : t.id)} title={editMode ? `${t.label} — drag to reorder` : t.label} aria-label={t.label} aria-pressed={leftTab === t.id}>
+              <Icon name={t.icon} size={19} />
+            </button>
+          );
+        })}
         <span className="rail-gap" />
         <button type="button" className="rail-btn" onClick={() => run("view.focus")} title={`Focus mode · ${keyOf("view.focus")}`} aria-label="Toggle focus mode"><Icon name="focus" size={18} /></button>
       </nav>
@@ -943,6 +989,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           saveLoop={saveLoop} loadLoop={loadLoop} deleteLoop={deleteLoop} setSectionLoop={setSectionLoop} sectionsReady={sectionsReady}
           stemsReady={stemsReady} stemsPct={progress.stems ?? 0} stems={stems} onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
           onResizeStart={startResize("side")}
+          editMode={editMode} onHidePanel={() => setLeftTab(null)}
           procMode={procMode} quality={quality} onProcMode={changeProcMode} onQuality={changeQuality}
           reanalyse={reanalyse} progress={progress} analysing={analysing} failed={failedStages}
           onRetryStage={retryStage} onSimulateFail={simulateFail}
@@ -1146,7 +1193,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           setCountOn={setCountPref} setPerRow={setPerRow} setFollow={setFollow} setShowLyrics={setShowLyrics}
           ui={ui} onUiChange={setUi} onOpenCustomize={() => setCustomOpen(true)}
           instrument={prefs.instrument} onInstrument={(v) => { const s = { ...loadSettings(), instrument: v }; saveSettings(s); setPrefs(loadSettings()); }}
-          onPreset={applyPreset} onResizeStart={startResize("insp")} />
+          onPreset={applyPreset} onResizeStart={startResize("insp")}
+          editMode={editMode} onHidePanel={() => setInspectorOpen(false)}
+          customPresets={customPresets} onApplyCustomPreset={applyCustomPreset}
+          onDeleteCustomPreset={removeCustomPreset} onSaveCurrentPreset={saveCurrentPreset}
+          onResetLayout={resetLayout} />
       )}
 
       {/* ---------- status bar ---------- */}
