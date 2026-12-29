@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { Guitar, Play, Volume2 } from "lucide-react";
-import { ChordDiagram } from "./ChordDiagram";
+import { InstrumentDiagram } from "./InstrumentDiagram";
 import { fretText, voicingFor } from "./guitar";
+import type { Instrument } from "./settings";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Badge } from "./components/ui/badge";
@@ -14,10 +15,15 @@ export type ChordEntry = {
   bars: number[];
 };
 
+const INSTRUMENT_LABEL: Record<Instrument, string> = {
+  piano: "Piano", guitar: "Guitar", bass: "Bass", ukulele: "Ukulele", chords: "Chord",
+};
+
 export default function ChordChart({
   title,
   entries,
   capo,
+  instrument = "guitar",
   activeShape,
   focusShape,
   onStrum,
@@ -27,12 +33,14 @@ export default function ChordChart({
   title: string;
   entries: ChordEntry[];
   capo: number;
+  instrument?: Instrument;
   activeShape?: string;
   focusShape?: string | null;
   onStrum?: (frets: number[]) => void;
   onJumpToBar?: (barIndex: number) => void;
   onClose: () => void;
 }) {
+  const isGuitar = instrument === "guitar";
   const focusRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -51,7 +59,7 @@ export default function ChordChart({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <DialogTitle>Guitar chord chart</DialogTitle>
+                <DialogTitle>{INSTRUMENT_LABEL[instrument]} chord chart</DialogTitle>
                 {activeShape && (
                   <Badge variant="default" className="font-mono">
                     Now: {activeShape}
@@ -60,14 +68,14 @@ export default function ChordChart({
               </div>
               <DialogDescription>
                 {title} · {entries.length} unique chord{entries.length === 1 ? "" : "s"}
-                {capo > 0 ? ` · capo ${capo} shapes` : " · standard tuning, no capo"}
+                {isGuitar ? (capo > 0 ? ` · capo ${capo} shapes` : " · standard tuning, no capo") : ` · ${INSTRUMENT_LABEL[instrument].toLowerCase()} voicings`}
               </DialogDescription>
             </div>
           </div>
         </DialogHeader>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-5">
-          {capo > 0 && (
+          {isGuitar && capo > 0 && (
             <div className="mb-4 rounded-[var(--r-sm)] border border-[var(--primary)]/30 bg-[var(--blue-soft)] px-3 py-2 text-xs text-[var(--foreground)]">
               Capo on fret {capo}: diagrams show the playable shapes. Each chord sounds {capo} semitone{capo === 1 ? "" : "s"} higher.
             </div>
@@ -76,7 +84,9 @@ export default function ChordChart({
           {entries.length ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
               {entries.map((e) => {
-                const v = voicingFor(e.shape);
+                // Capo shapes are a guitar concept — other instruments voice the sounding chord.
+                const shown = isGuitar ? e.shape : e.sounding;
+                const v = isGuitar ? voicingFor(e.shape) : null;
                 const isActive = !!activeShape && e.shape === activeShape;
                 const isFocused = !!focusShape && e.shape === focusShape;
                 return (
@@ -98,7 +108,7 @@ export default function ChordChart({
                       ) : (
                         <span>{e.count}×</span>
                       )}
-                      {v && onStrum && (
+                      {v && onStrum && isGuitar && (
                         <button
                           type="button"
                           onClick={() => onStrum(v.frets)}
@@ -115,16 +125,22 @@ export default function ChordChart({
                       type="button"
                       onClick={() => v && onStrum?.(v.frets)}
                       className="flex flex-col items-center gap-1 bg-transparent border-0 p-0 cursor-pointer"
-                      title={v ? `Click to hear ${e.shape}` : undefined}
+                      title={v ? `Click to hear ${shown}` : undefined}
                     >
-                      <ChordDiagram name={e.shape} active={isActive} className="w-[74px] text-[var(--text-2)]" />
-                      <span className="text-[17px] font-semibold tracking-tight text-[var(--foreground)]">{e.shape}</span>
-                      <code className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
-                        {v ? fretText(v) : "No shape"}
-                      </code>
+                      {instrument === "chords" ? (
+                        <span className="my-3 block text-[15px] font-semibold text-[var(--foreground)]">{shown}</span>
+                      ) : (
+                        <InstrumentDiagram name={shown} instrument={instrument} active={isActive} className="cc-diagram" />
+                      )}
+                      <span className="text-[17px] font-semibold tracking-tight text-[var(--foreground)]">{shown}</span>
+                      {isGuitar && (
+                        <code className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                          {v ? fretText(v) : "No shape"}
+                        </code>
+                      )}
                     </button>
 
-                    {capo > 0 && (
+                    {isGuitar && capo > 0 && (
                       <span className="text-[10px] text-[var(--teal)]">sounds {e.sounding}</span>
                     )}
 
@@ -159,7 +175,7 @@ export default function ChordChart({
 
         <DialogFooter>
           <span className="text-[11px] text-[var(--muted-foreground)]">
-            Low E → high e · <b className="text-[var(--foreground)]">×</b> muted · <b className="text-[var(--foreground)]">○</b> open · click any chord to strum
+            Low → high · <b className="text-[var(--foreground)]">×</b> muted · <b className="text-[var(--foreground)]">○</b> open · click any chord to preview
           </span>
           <Button size="sm" onClick={onClose}>Done</Button>
         </DialogFooter>

@@ -6,6 +6,7 @@ import { Slider } from "./components/ui/slider";
 import { Button } from "./components/ui/button";
 import { clamp, type CustomPreset, type PresetName } from "./workbench";
 import type { Instrument } from "./settings";
+import { InstrumentDiagram } from "./InstrumentDiagram";
 import type { ChordBlockMode, ChordDiagramSize, UiCustomization } from "./customize";
 
 export type Ramp = { on: boolean; step: number; max: number };
@@ -46,6 +47,7 @@ type Props = {
   onOpenCustomize: () => void;
   instrument: Instrument;
   onInstrument: (v: Instrument) => void;
+  diagramName: string;
   onPreset: (name: PresetName) => void;
   onResizeStart?: (e: ReactPointerEvent) => void;
   editMode?: boolean;
@@ -131,11 +133,17 @@ export default function Inspector(p: Props) {
 
         {sec("instrument", "Instrument", p.instrument, (
           <>
+            <div className="insp-diagram">
+              {p.instrument === "chords"
+                ? <b className="insp-chord-name">{p.diagramName}</b>
+                : <InstrumentDiagram name={p.diagramName} instrument={p.instrument} className="insp-cd" active />}
+            </div>
             <Segmented size="sm" value={p.instrument} onChange={p.onInstrument} label="Instrument"
               options={[
-                { value: "piano", label: "Piano", title: "Note names on the chart" },
-                { value: "guitar", label: "Guitar", title: "Chord diagrams" },
-                { value: "bass", label: "Bass", title: "Bass note under each chord" },
+                { value: "piano", label: "Piano", title: "Keyboard showing chord tones and slash bass" },
+                { value: "guitar", label: "Guitar", title: "Fretboard diagrams, follows capo" },
+                { value: "bass", label: "Bass", title: "Four-string fretboard with chord tones" },
+                { value: "ukulele", label: "Ukulele", title: "GCEA chord shapes" },
                 { value: "chords", label: "Chords", title: "Chord names only" },
               ]} />
           </>

@@ -729,3 +729,27 @@
 .preset-item { display: flex; align-items: center; gap: 6px; }
 .preset-item .chip.grow { flex: 1; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; }
 .preset-del { width: 30px; height: 30px; flex: none; }
+
+/* ---------- instrument diagrams ---------- */
+.pkb { display: block; overflow: visible; }
+.pkb-w { fill: #e9e9ee; stroke: rgba(0, 0, 0, 0.28); stroke-width: 0.5; }
+.pkb-w.hot { fill: var(--blue-hi); stroke: rgba(0, 0, 0, 0.2); }
+.pkb-w.bass { fill: var(--orange, #ff9f0a); stroke: rgba(0, 0, 0, 0.25); }
+.pkb-b { fill: #17171a; stroke: rgba(255, 255, 255, 0.22); stroke-width: 0.5; }
+.pkb-b.hot { fill: var(--blue); }
+.pkb-b.bass { fill: var(--orange, #ff9f0a); }
+.pkb-n { font-size: 7.5px; font-weight: 600; fill: var(--text-2); }
+.pkb-n.bass, .pkb-nb.bass { fill: #1a1205; }
+.pkb-nb { font-size: 6.5px; font-weight: 600; fill: var(--text-2); }
+.fbd-label { font-size: 6px; font-weight: 600; fill: var(--text-3); }
+.cd-bassdot { fill: var(--orange, #ff9f0a); }
+.bar-cd .pkb { width: var(--cd-size, 52px); height: auto; }
+.now-cd { flex: none; width: 56px; align-self: center; }
+.now-cd .cd, .now-cd .pkb { width: 56px; height: auto; display: block; }
+.cc-diagram .cd, .cc-diagram .pkb { width: 74px; height: auto; display: block; margin: 0 auto; }
+@container (min-width: 170px) {
+  .bar-cd .cd, .bar-cd .pkb { width: calc(var(--cd-size, 52px) * 1.45); }
+}
+.insp-diagram { display: flex; align-items: center; justify-content: center; min-height: 64px; padding: 6px 0 2px; }
+.insp-cd .cd, .insp-cd .pkb { width: 118px; height: auto; display: block; }
+.insp-chord-name { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; color: var(--blue-hi); }

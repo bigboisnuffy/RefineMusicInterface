@@ -26,7 +26,7 @@ import { LyricsPane, PianoRoll } from "./centre";
 import Inspector, { type Ramp } from "./Inspector";
 import ControlLinker from "./ControlLinker";
 import ChordChart, { type ChordEntry } from "./ChordChart";
-import { ChordDiagram } from "./ChordDiagram";
+import { InstrumentDiagram } from "./InstrumentDiagram";
 import CustomizeSheet from "./CustomizeSheet";
 
 export type Start = { loop?: { a: number; b: number }; speed?: number };
@@ -811,6 +811,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const curEvent = events.find((e) => e.start <= pos && pos < e.end) ?? events[0];
   const curName = disp(curEvent.name);
   const curTones = chordTones(curName);
+  // The chord to diagram: guitar follows the capo shape; every other instrument voices the sounding chord.
+  const diagramName = instrument === "guitar" && capo > 0 ? transposeChord(curName, -capo, flats) : curName;
   const curRoot = chordRoot(curName);
   const beatInBar = Math.floor(pos % 4);
   const sectionOf = (bi: number) => SONG.sections.find((s) => bi >= s.start && bi < s.start + s.len) ?? SONG.sections[0];
@@ -1022,6 +1024,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 </div>
                 <div className="now-meta">{keyInfo} · {SONG.bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
               </div>
+              {ui.showNowPlayingDiagram && instrument !== "chords" && (
+                <InstrumentDiagram name={diagramName} instrument={instrument} className="now-cd" active />
+              )}
             </div>
 
             <div className="tp-tools">
@@ -1117,19 +1122,18 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                               <>
                                 <span className="chord"><ChordLabel name={name} /></span>
                                 {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
-                                {instrument === "piano" && (
-                                  <span className="voicing">{chordTones(name).slice(0, 4).map((pc) => noteName(pc, flats)).join(" · ")}</span>
-                                )}
-                                {instrument === "bass" && (
-                                  <span className="voicing">{[chordRoot(name), (chordRoot(name) + 7) % 12].map((pc) => noteName(pc, flats)).join(" · ")}</span>
-                                )}
                               </>
                             )}
                           </div>
                         );
                       })}
                     </div>
-                    {singleShape && instrument === "guitar" && <ChordDiagram name={singleShape} className="bar-cd" />}
+                    {singleName && instrument !== "chords" &&
+                      (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && isCur)) && (
+                      <InstrumentDiagram
+                        name={instrument === "guitar" ? (singleShape ?? singleName) : singleName}
+                        instrument={instrument} className="bar-cd" active={isCur} />
+                    )}
                     </div>
                     {ui.showBeatDots && <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
                     {lyricsReady && showLyrics && <div className="bar-lyric">{bar.lyric ?? "\u00A0"}</div>}
@@ -1193,6 +1197,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           setCountOn={setCountPref} setPerRow={setPerRow} setFollow={setFollow} setShowLyrics={setShowLyrics}
           ui={ui} onUiChange={setUi} onOpenCustomize={() => setCustomOpen(true)}
           instrument={prefs.instrument} onInstrument={(v) => { const s = { ...loadSettings(), instrument: v }; saveSettings(s); setPrefs(loadSettings()); }}
+          diagramName={diagramName}
           onPreset={applyPreset} onResizeStart={startResize("insp")}
           editMode={editMode} onHidePanel={() => setInspectorOpen(false)}
           customPresets={customPresets} onApplyCustomPreset={applyCustomPreset}
@@ -1284,9 +1289,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           midiStatus={midiStatus} onClose={() => { setListening(null); setMidiLearning(null); setLinkerOpen(false); }} />
       )}
 
-      {/* ---------- guitar chord chart ---------- */}
+      {/* ---------- chord chart dialog ---------- */}
       {sheetOpen && (
-        <ChordChart title={title} entries={chordEntries} capo={capo}
+        <ChordChart title={title} entries={chordEntries} capo={capo} instrument={instrument}
           onStrum={(f) => engine.strum(f)}
           onJumpToBar={(b) => { setSheetOpen(false); seek(b); }}
           onClose={() => setSheetOpen(false)} />

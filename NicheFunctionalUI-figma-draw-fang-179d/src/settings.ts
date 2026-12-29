@@ -1,4 +1,4 @@
-export type Instrument = "piano" | "guitar" | "bass" | "chords";
+export type Instrument = "piano" | "guitar" | "bass" | "ukulele" | "chords";
 
 export type Settings = {
   mode: "gpu" | "light";
@@ -26,7 +26,7 @@ function sanitize(raw: unknown): Settings {
     midiPlayback: o.midiPlayback === true,
     countIn: o.countIn !== false,
     motion: o.motion === "reduced" ? "reduced" : "full",
-    instrument: o.instrument === "piano" || o.instrument === "bass" || o.instrument === "chords" ? o.instrument : "guitar",
+    instrument: o.instrument === "piano" || o.instrument === "bass" || o.instrument === "ukulele" || o.instrument === "chords" ? o.instrument : "guitar",
   };
 }
 

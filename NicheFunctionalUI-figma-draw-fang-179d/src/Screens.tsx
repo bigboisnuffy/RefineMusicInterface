@@ -238,12 +238,13 @@ export function Settings() {
           <Switch on={s.midiPlayback} label="MIDI playback" onChange={(midiPlayback) => set({ midiPlayback })} />
         </div>
         <div className="line">
-          <div><b>Instrument</b><span>Piano shows note names on the chart, guitar shows chord diagrams, bass shows the bass note, Chords shows names only.</span></div>
+          <div><b>Instrument</b><span>Piano shows a keyboard of chord tones, guitar and ukulele show fretboard shapes, bass shows a four-string fretboard, Chords shows names only.</span></div>
           <Segmented value={s.instrument} onChange={(instrument) => set({ instrument })} label="Instrument"
             options={[
               { value: "piano", label: "Piano" },
               { value: "guitar", label: "Guitar" },
               { value: "bass", label: "Bass" },
+              { value: "ukulele", label: "Ukulele" },
               { value: "chords", label: "Chords" },
             ]} />
         </div>
