@@ -4,7 +4,7 @@ export type Settings = {
   mode: "gpu" | "light";
   quality: "fast" | "best";
   midiAuto: boolean;
-  /** Built-in synth backing (drums, bass, guitar, keys). Off by default. */
+  /** Built-in synth backing (drums, bass, guitar, keys). On by default. */
   midiPlayback: boolean;
   countIn: boolean;
   motion: "full" | "reduced";
@@ -13,7 +13,7 @@ export type Settings = {
 };
 
 const KEY = "practice-room-settings";
-const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: false, countIn: true, motion: "full", instrument: "guitar" };
+const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: true, countIn: true, motion: "full", instrument: "guitar" };
 export const SETTINGS_EVENT = "practice-room:settings";
 
 /** Only known keys with valid values survive; corrupted or old storage falls back to defaults. */
@@ -23,7 +23,7 @@ function sanitize(raw: unknown): Settings {
     mode: o.mode === "gpu" ? "gpu" : "light",
     quality: o.quality === "best" ? "best" : "fast",
     midiAuto: o.midiAuto === true,
-    midiPlayback: o.midiPlayback === true,
+    midiPlayback: o.midiPlayback !== false,
     countIn: o.countIn !== false,
     motion: o.motion === "reduced" ? "reduced" : "full",
     instrument: o.instrument === "piano" || o.instrument === "bass" || o.instrument === "ukulele" || o.instrument === "chords" ? o.instrument : "guitar",

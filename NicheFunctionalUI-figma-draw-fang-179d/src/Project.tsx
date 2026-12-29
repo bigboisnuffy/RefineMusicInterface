@@ -58,6 +58,31 @@ function useMediaQuery(q: string) {
   return hit;
 }
 
+// ---- per-song persistence: chart edits and named loops survive reloads
+const chartKey = (title: string) => `practice-room.chart.${title}`;
+const loopsKey = (title: string) => `practice-room.loops.${title}`;
+
+const readJSON = <T,>(key: string): T | null => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch { return null; }
+};
+const writeJSON = (key: string, v: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* storage unavailable */ }
+};
+
+const loadChart = (key: string, fallback: Bar[]): Bar[] => {
+  const p = readJSON<Bar[]>(key);
+  const ok = Array.isArray(p) && p.length === fallback.length &&
+    p.every((b) => b && Array.isArray(b.cells) && b.cells.every((c) => c && typeof c.name === "string" && typeof c.beat === "number"));
+  return ok ? p : fallback;
+};
+const loadNamedLoops = (key: string): NamedLoop[] | null => {
+  const p = readJSON<NamedLoop[]>(key);
+  return Array.isArray(p) && p.every((n) => n && typeof n.name === "string" && Number.isFinite(n.a) && Number.isFinite(n.b)) ? p : null;
+};
+
 export default function Project({ track, backLabel = "Back", onBack, start }: { track: Track; backLabel?: string; onBack: () => void; start?: Start }) {
   const title = track.title;
   const artist = track.artist;
@@ -72,7 +97,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const startBar = start?.loop?.a ?? 0;
 
   // ---- song & edit history
-  const [bars, setBars] = useState<Bar[]>(SONG.bars);
+  const cKey = chartKey(title);
+  const lKey = loopsKey(title);
+  const [bars, setBars] = useState<Bar[]>(() => loadChart(cKey, SONG.bars));
   const [past, setPast] = useState<Bar[][]>([]);
   const [future, setFuture] = useState<Bar[][]>([]);
   const [editing, setEditing] = useState<{ bar: number; cell: number } | null>(null);
@@ -97,7 +124,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const [loopOn, setLoopOn] = useState(!!start?.loop);
   const [ramp, setRamp] = useState<Ramp>({ on: false, step: 5, max: 100 });
   const [repeats, setRepeats] = useState(0);
-  const [named, setNamed] = useState<NamedLoop[]>([
+  const [named, setNamed] = useState<NamedLoop[]>(() => loadNamedLoops(lKey) ?? [
     { id: 1, name: "Chorus", a: 12, b: 19 },
     { id: 2, name: "Verse 1 turnaround", a: 10, b: 11 },
   ]);
@@ -217,7 +244,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const live = useRef({} as any);
   live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback };
   const posRef = useRef(startBar * 4);
-  const lastBeat = useRef(startBar * 4 - 1);
+
   const countRef = useRef({ n: 0, acc: 0, active: false });
   const playingRef = useRef(false);
   playingRef.current = playing;
@@ -322,18 +349,23 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     setPast((p) => [...p.slice(-49), bars]);
     setFuture([]);
     setBars(next);
+    writeJSON(cKey, next);
   };
   const undo = () => {
     if (!past.length) return;
     setFuture((f) => [bars, ...f]);
-    setBars(past[past.length - 1]);
+    const prev = past[past.length - 1];
+    setBars(prev);
     setPast(past.slice(0, -1));
+    writeJSON(cKey, prev);
   };
   const redo = () => {
     if (!future.length) return;
     setPast((p) => [...p, bars]);
-    setBars(future[0]);
+    const next = future[0];
+    setBars(next);
     setFuture(future.slice(1));
+    writeJSON(cKey, next);
   };
   const startEdit = (bar: number, cell: number) => {
     if (simple) return;
@@ -359,25 +391,57 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     commit(bars.map((x, i) => (i === bi ? { ...x, cells } : x)));
   };
 
-  // ---- audio per beat
-  const onBeat = (b: number) => {
+  // ---- audio per beat, scheduled at an absolute AudioContext time so the
+  // metronome and demo backing keep running while the window is hidden.
+  const onBeatAt = (b: number, t: number) => {
     const L = live.current;
-    if (L.metro) engine.click(b % 4 === 0);
+    if (L.metro) engine.click(b % 4 === 0, t);
     // MIDI playback is opt-in: with it off, the playhead, chart and practice tools stay silent.
-    if (!L.midiPlayback) return;
+    if (!L.midiPlayback || !engine.ctx) return;
     const ev = L.events.find((e: any) => e.start <= b && b < e.end);
-    if (!ev || !engine.ctx) return;
+    if (!ev) return;
     const bd = 60 / (SONG.bpm * (L.speed / 100));
     const name = L.disp(ev.name);
     const pcs = chordTones(name);
     const near = (pc: number, base: number) => base + ((pc - (base % 12) + 12) % 12);
-    if (b % 4 === 0 || b % 4 === 2) engine.drum("kick");
-    if (b % 4 === 1 || b % 4 === 3) engine.drum("snare");
-    engine.drum("hat");
-    if (b % 2 === 0) engine.tone(engine.buses.bass, near(chordBass(name), 36), bd * 1.8, "sine", 0.7);
+    if (b % 4 === 0 || b % 4 === 2) engine.drum("kick", t);
+    if (b % 4 === 1 || b % 4 === 3) engine.drum("snare", t);
+    engine.drum("hat", t);
+    if (b % 2 === 0) engine.tone(engine.buses.bass, near(chordBass(name), 36), bd * 1.8, "sine", 0.7, 0, t);
     if (b === ev.start || b % 4 === 0)
-      pcs.forEach((pc) => engine.tone(engine.buses.keys, near(pc, 55), (ev.end - b) * bd, "triangle", 0.12));
-    pcs.forEach((pc, i) => engine.tone(engine.buses.guitar, near(pc, 52), bd * 0.8, "sawtooth", 0.035, i * 0.012));
+      pcs.forEach((pc) => engine.tone(engine.buses.keys, near(pc, 55), (ev.end - b) * bd, "triangle", 0.12, 0, t));
+    pcs.forEach((pc, i) => engine.tone(engine.buses.guitar, near(pc, 52), bd * 0.8, "sawtooth", 0.035, i * 0.012, t));
+  };
+
+  // Lookahead scheduler: rAF stops in hidden tabs, so beats are queued ~1.2 s
+  // ahead on the audio clock from both the frame loop and a backup interval.
+  const schedRef = useRef({ nextBeat: 0, nextT: 0 });
+  const beatSeconds = () => 60 / (SONG.bpm * (live.current.speed / 100));
+  const LOOKAHEAD_S = 1.2;
+
+  const pumpScheduler = () => {
+    const ctx = engine.ctx;
+    if (!ctx || !playingRef.current || countRef.current.active) return;
+    const L = live.current;
+    let { nextBeat: bi, nextT: t } = schedRef.current;
+    const bd = beatSeconds();
+    for (let guard = 0; t < ctx.currentTime + LOOKAHEAD_S && guard < 1024; guard++) {
+      if (L.loopOn && L.loop && bi >= (L.loop.b + 1) * 4) bi = L.loop.a * 4;
+      if (bi >= total) break;
+      onBeatAt(bi, t);
+      bi += 1;
+      t += bd;
+    }
+    schedRef.current = { nextBeat: bi, nextT: t };
+  };
+
+  // Re-anchor the scheduler after seeks, play start and count-in end.
+  const resyncScheduler = () => {
+    const ctx = engine.ctx;
+    if (!ctx) return;
+    const p = posRef.current;
+    const bi = Math.min(Math.ceil(p - 1e-6), total);
+    schedRef.current = { nextBeat: bi, nextT: ctx.currentTime + Math.max(0, bi - p) * beatSeconds() };
   };
 
   // ---- MIDI input & control links
@@ -479,13 +543,18 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
-    let last = performance.now();
+    // Position is integrated from the AudioContext clock, so playback keeps
+    // accurate time even when rAF is throttled or the window is hidden.
+    let last = engine.ctx?.currentTime ?? performance.now() / 1000;
+    const iv = window.setInterval(pumpScheduler, 300);
     const frame = (ts: number) => {
       const L = live.current;
-      const dt = Math.min(0.1, (ts - last) / 1000);
-      last = ts;
+      const now = engine.ctx?.currentTime ?? ts / 1000;
+      const dt = Math.min(30, Math.max(0, now - last));
+      last = now;
       const bd = 60 / (SONG.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
+      pumpScheduler();
 
       const c = countRef.current;
       if (c.active) {
@@ -499,13 +568,22 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           } else {
             c.active = false;
             setCountIn(0);
-            lastBeat.current = Math.floor(posRef.current) - 1;
+            resyncScheduler();
           }
         }
         return;
       }
 
       let p = posRef.current + dt / bd;
+
+      if (L.loopOn && L.loop) {
+        const start = L.loop.a * 4, end = (L.loop.b + 1) * 4, len = end - start;
+        if (p >= end) {
+          p = start + ((p - end) % len);
+          setRepeats((r) => r + 1);
+          if (L.ramp.on) setSpeed((s) => Math.min(L.ramp.max, s + L.ramp.step));
+        }
+      }
 
       if (p >= total) {
         p = 0;
@@ -516,18 +594,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         setPos(0);
         return;
       }
-      if (L.loopOn && L.loop && p >= (L.loop.b + 1) * 4) {
-        p = L.loop.a * 4;
-        lastBeat.current = Math.floor(p) - 1;
-        setRepeats((r) => r + 1);
-        if (L.ramp.on) setSpeed((s) => Math.min(L.ramp.max, s + L.ramp.step));
-      }
 
-      const bi = Math.floor(p);
-      if (bi !== lastBeat.current) {
-        lastBeat.current = bi;
-        onBeat(bi);
-      }
       posRef.current = p;
       paint(p);
       const sb = Math.floor(p);
@@ -537,17 +604,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       }
     };
     raf = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
 
   const seek = useCallback((bar: number) => {
     posRef.current = bar * 4;
     anchor.current = bar;
-    lastBeat.current = bar * 4 - 1;
     shownBeat.current = bar * 4;
     paint(bar * 4);
     setPos(bar * 4);
+    if (playingRef.current) resyncScheduler();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -556,10 +623,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const b = clamp(Math.floor(beat), 0, total - 0.01);
     posRef.current = b;
     anchor.current = Math.floor(b / 4);
-    lastBeat.current = b - 1;
     shownBeat.current = b;
     paint(b);
     setPos(b);
+    if (playingRef.current) resyncScheduler();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [total]);
 
@@ -591,10 +658,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       return;
     }
     const L = live.current;
-    lastBeat.current = Math.floor(posRef.current) - 1;
     // Start the accumulator exactly one beat in so the first click is immediate and the next three are one beat apart.
     const bd = 60 / (SONG.bpm * (L.speed / 100));
     countRef.current = { n: 0, acc: bd, active: L.countOn };
+    resyncScheduler();
     setPlaying(true);
   }, [engine]);
 
@@ -671,7 +738,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     { id: "transport.restart", label: "Restart from loop start or beginning", description: "Jump to the loop start when looping, otherwise bar 1.", group: "Transport", run: () => seek(live.current.loopOn && live.current.loop ? live.current.loop.a : 0) },
     { id: "transport.nextBar", label: "Next bar", description: "Move the playhead to the following bar.", group: "Transport", run: () => seek(Math.min(bars.length - 1, barNow() + 1)) },
     { id: "transport.prevBar", label: "Previous bar", description: "Move the playhead to the previous bar.", group: "Transport", run: () => seek(Math.max(0, barNow() - 1)) },
-    { id: "playback.midi", label: "Toggle MIDI playback", description: "Play or mute the built-in synth backing (drums, bass, guitar, keys). Off by default.", group: "Playback", run: () => {
+    { id: "playback.midi", label: "Toggle demo backing", description: "Play or mute the built-in synth backing (drums, bass, guitar, keys). On by default.", group: "Playback", run: () => {
       const next = !live.current.midiPlayback;
       saveSettings({ ...loadSettings(), midiPlayback: next });
       setMidiPlayback(next);
@@ -836,11 +903,19 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const saveLoop = () => {
     if (!loop) return;
     const name = loopName.trim() || `${sectionOf(loop.a).name} ${loop.a + 1}–${loop.b + 1}`;
-    setNamed((n) => [...n, { id: Date.now(), name, a: loop.a, b: loop.b }]);
+    setNamed((n) => {
+      const nx = [...n, { id: Date.now(), name, a: loop.a, b: loop.b }];
+      writeJSON(lKey, nx);
+      return nx;
+    });
     setLoopName("");
   };
   const loadLoop = (n: NamedLoop) => { setLoop({ a: n.a, b: n.b }); setLoopOn(true); seek(n.a); };
-  const deleteLoop = (id: number) => setNamed((l) => l.filter((x) => x.id !== id));
+  const deleteLoop = (id: number) => setNamed((l) => {
+    const nx = l.filter((x) => x.id !== id);
+    writeJSON(lKey, nx);
+    return nx;
+  });
   const shiftLoop = (end: "a" | "b", d: number) =>
     setLoop((l) => {
       if (!l) return l;
@@ -1033,7 +1108,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               <button type="button" className={`chip-toggle ${loopOn ? "on" : ""}`} onClick={() => run("loop.toggle")} disabled={!loop} title={`Loop · ${keyOf("loop.toggle")}`} data-command="loop.toggle"><Icon name="loop" size={13} /><span>Loop</span></button>
               <button type="button" className={`chip-toggle ${metro ? "on" : ""}`} onClick={() => run("click.toggle")} title={`Metronome · ${keyOf("click.toggle")}`} data-command="click.toggle"><Icon name="pulse" size={13} /><span>Metronome</span></button>
               <button type="button" className={`chip-toggle ${countOn ? "on" : ""}`} onClick={() => run("countin.toggle")} title={`Count-in · ${keyOf("countin.toggle")}`} data-command="countin.toggle"><Icon name="clock" size={13} /><span>Count-in</span></button>
-              <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Backing</span></button>
+              <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Demo backing</span></button>
               <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective`}>
                 <button type="button" onClick={() => run("speed.down")} aria-label="Slower by 5%"><Icon name="minus" size={13} /></button>
                 <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>

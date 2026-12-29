@@ -33,9 +33,9 @@ export class Engine {
     if (this.ctx) this.buses[id].gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
   }
 
-  tone(dest: AudioNode, midi: number, dur: number, type: OscillatorType, vol: number, delay = 0) {
+  tone(dest: AudioNode, midi: number, dur: number, type: OscillatorType, vol: number, delay = 0, at?: number) {
     const ctx = this.ctx!;
-    const t = ctx.currentTime + delay;
+    const t = (at ?? ctx.currentTime) + delay;
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.type = type;
@@ -48,22 +48,23 @@ export class Engine {
     o.stop(t + dur + 0.05);
   }
 
-  click(accent: boolean) {
+  click(accent: boolean, at?: number) {
     if (!this.ctx) return;
     const ctx = this.ctx;
+    const t = at ?? ctx.currentTime;
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.frequency.value = accent ? 1600 : 1000;
-    g.gain.setValueAtTime(0.5, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
+    g.gain.setValueAtTime(0.5, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
     o.connect(g).connect(this.master);
-    o.start();
-    o.stop(ctx.currentTime + 0.06);
+    o.start(t);
+    o.stop(t + 0.06);
   }
 
-  drum(kind: "kick" | "snare" | "hat") {
+  drum(kind: "kick" | "snare" | "hat", at?: number) {
     const ctx = this.ctx!;
-    const t = ctx.currentTime;
+    const t = at ?? ctx.currentTime;
     const dest = this.buses.drums;
     if (kind === "kick") {
       const o = ctx.createOscillator();
