@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+cd NicheFunctionalUI-figma-draw-fang-179d
+exec pnpm install --frozen-lockfile

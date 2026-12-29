@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+# Keep production output outside the app directory served by Vite.
+pnpm --dir NicheFunctionalUI-figma-draw-fang-179d run build --outDir ../dist --emptyOutDir --configLoader runner
+exec figma make deploy-preview --build-dir dist

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Keep production output outside the app directory served by Vite.
+pnpm --dir NicheFunctionalUI-figma-draw-fang-179d run build --outDir ../dist --emptyOutDir --configLoader runner
+if [[ ! -f dist/index.html ]]; then
+  echo "Expected the Practice Room build at dist/index.html" >&2
+  exit 1
+fi
+exec figma make deploy --build-dir dist
