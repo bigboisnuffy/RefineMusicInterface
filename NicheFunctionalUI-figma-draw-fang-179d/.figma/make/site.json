@@ -1,0 +1,10 @@
+{
+  "description": "A focused, purpose-built interface for a specialized niche, with practical tools and clear workflows designed to make everyday tasks faster and easier.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

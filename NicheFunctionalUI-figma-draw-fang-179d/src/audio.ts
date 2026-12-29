@@ -1,0 +1,102 @@
+import { midiFreq } from "./theory";
+
+export type StemId = "drums" | "bass" | "guitar" | "keys" | "vocals";
+
+/** Tiny synth that stands in for separated stems in this prototype. */
+export class Engine {
+  ctx: AudioContext | null = null;
+  master!: GainNode;
+  buses = {} as Record<StemId, GainNode>;
+  noise!: AudioBuffer;
+
+  init() {
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") this.ctx.resume();
+      return;
+    }
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+    this.master = ctx.createGain();
+    this.master.gain.value = 0.8;
+    this.master.connect(ctx.destination);
+    (["drums", "bass", "guitar", "keys", "vocals"] as StemId[]).forEach((id) => {
+      const g = ctx.createGain();
+      g.connect(this.master);
+      this.buses[id] = g;
+    });
+    this.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const d = this.noise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+
+  setStem(id: StemId, v: number) {
+    if (this.ctx) this.buses[id].gain.setTargetAtTime(v, this.ctx.currentTime, 0.02);
+  }
+
+  tone(dest: AudioNode, midi: number, dur: number, type: OscillatorType, vol: number, delay = 0) {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.value = midiFreq(midi);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.08, dur));
+    o.connect(g).connect(dest);
+    o.start(t);
+    o.stop(t + dur + 0.05);
+  }
+
+  click(accent: boolean) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = accent ? 1600 : 1000;
+    g.gain.setValueAtTime(0.5, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.05);
+    o.connect(g).connect(this.master);
+    o.start();
+    o.stop(ctx.currentTime + 0.06);
+  }
+
+  drum(kind: "kick" | "snare" | "hat") {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const dest = this.buses.drums;
+    if (kind === "kick") {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.setValueAtTime(140, t);
+      o.frequency.exponentialRampToValueAtTime(40, t + 0.12);
+      g.gain.setValueAtTime(0.9, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.connect(g).connect(dest);
+      o.start(t);
+      o.stop(t + 0.22);
+      return;
+    }
+    const s = ctx.createBufferSource();
+    s.buffer = this.noise;
+    const f = ctx.createBiquadFilter();
+    f.type = "highpass";
+    f.frequency.value = kind === "hat" ? 7000 : 1500;
+    const g = ctx.createGain();
+    const len = kind === "hat" ? 0.04 : 0.14;
+    g.gain.setValueAtTime(kind === "hat" ? 0.2 : 0.5, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    s.connect(f).connect(g).connect(dest);
+    s.start(t);
+    s.stop(t + len + 0.02);
+  }
+
+  piano(midi: number) {
+    this.init();
+    const ctx = this.ctx!;
+    const g = ctx.createGain();
+    g.gain.value = 0.5;
+    g.connect(this.master);
+    this.tone(g, midi, 0.9, "triangle", 0.35);
+  }
+}
