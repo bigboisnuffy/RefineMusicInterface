@@ -1,8 +1,9 @@
 import type { StemId } from "./audio";
 
 export type NamedLoop = { id: number; name: string; a: number; b: number };
-export type LeftTab = "songs" | "loops" | "analysis" | "controls";
-export type DockTab = "keys" | "mixer";
+export type LeftTab = "songs" | "loops" | "sections" | "mixer" | "analysis" | "controls";
+export type DockTab = "stems" | "keys" | "analysis";
+export type SplitTab = "roll" | "lyrics";
 export type StemState = Record<StemId, { vol: number; mute: boolean; solo: boolean }>;
 
 export const STEMS: { id: StemId; label: string; note: string }[] = [
@@ -34,3 +35,80 @@ export const ROOT_PC_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "
 
 export const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+
+/* ---------- workspace layout (persisted) ---------- */
+
+export type CentreTab = "chords" | "roll" | "lyrics";
+
+export type LayoutPref = {
+  sideW: number;
+  inspW: number;
+  leftTab: LeftTab | null;
+  inspectorOpen: boolean;
+  dockOpen: boolean;
+  dockTab: DockTab;
+  centreTab: CentreTab;
+  split: boolean;
+  splitTab: SplitTab;
+};
+
+export type PresetName = "practice" | "edit" | "perform";
+
+const LAYOUT_KEY = "practice-room.layout.v1";
+
+export const DEFAULT_LAYOUT: LayoutPref = {
+  sideW: 288,
+  inspW: 312,
+  leftTab: "songs",
+  inspectorOpen: true,
+  dockOpen: false,
+  dockTab: "keys",
+  centreTab: "chords",
+  split: false,
+  splitTab: "roll",
+};
+
+const LEFT_TABS: LeftTab[] = ["songs", "loops", "sections", "mixer", "analysis", "controls"];
+const DOCK_TABS: DockTab[] = ["stems", "keys", "analysis"];
+const CENTRE_TABS: CentreTab[] = ["chords", "roll", "lyrics"];
+const SPLIT_TABS: SplitTab[] = ["roll", "lyrics"];
+
+export function loadLayout(): Partial<LayoutPref> {
+  try {
+    const o = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
+    if (!o || typeof o !== "object") return {};
+    const out: Partial<LayoutPref> = {};
+    if (typeof o.sideW === "number") out.sideW = clamp(Math.round(o.sideW), 200, 480);
+    if (typeof o.inspW === "number") out.inspW = clamp(Math.round(o.inspW), 220, 560);
+    if (o.leftTab === null || LEFT_TABS.includes(o.leftTab)) out.leftTab = o.leftTab;
+    if (typeof o.inspectorOpen === "boolean") out.inspectorOpen = o.inspectorOpen;
+    if (typeof o.dockOpen === "boolean") out.dockOpen = o.dockOpen;
+    if (DOCK_TABS.includes(o.dockTab)) out.dockTab = o.dockTab;
+    if (CENTRE_TABS.includes(o.centreTab)) out.centreTab = o.centreTab;
+    if (typeof o.split === "boolean") out.split = o.split;
+    if (SPLIT_TABS.includes(o.splitTab)) out.splitTab = o.splitTab;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLayout(p: LayoutPref) {
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(p)); } catch { /* storage unavailable */ }
+}
+
+/** Named workspace arrangements. Everything is recoverable — presets only move panels and tabs. */
+export const LAYOUT_PRESETS: Record<PresetName, Partial<LayoutPref>> = {
+  practice: {
+    leftTab: "songs", inspectorOpen: true, dockOpen: false,
+    centreTab: "chords", split: false,
+  },
+  edit: {
+    leftTab: "loops", inspectorOpen: true, dockOpen: true, dockTab: "analysis",
+    centreTab: "chords", split: true, splitTab: "roll",
+  },
+  perform: {
+    leftTab: null, inspectorOpen: false, dockOpen: true, dockTab: "keys",
+    centreTab: "lyrics", split: false,
+  },
+};

@@ -2,21 +2,55 @@ import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerE
 import type { StemId } from "./audio";
 import { midiName } from "./theory";
 import { Icon, Segmented } from "./ui";
-import { BLACK, HI, LO, STEMS, type DockTab, type StemState } from "./workbench";
+import { BLACK, fmt, HI, LO, STEMS, type DockTab, type StemState } from "./workbench";
 
-type Props = {
-  tab: DockTab;
-  onTab: (t: DockTab) => void;
+export type LogEntry = { t: number; msg: string; kind: "info" | "ok" | "warn" | "err" };
+
+type MixerProps = {
   stemsReady: boolean;
   stemsPct: number;
+  stems: StemState;
+  onStem: (id: StemId, patch: Partial<StemState[StemId]>) => void;
+  gainOf: (id: StemId) => number;
+};
+
+/** Stem strips — solo / mute / level. Shared by the bottom dock and the Mixer side panel. */
+export function StemMixer(p: MixerProps) {
+  return (
+    <div className={`dock-body mixer-body ${p.stemsReady ? "" : "locked"}`}>
+      {STEMS.map((s) => {
+        const st = p.stems[s.id];
+        const audible = p.gainOf(s.id) > 0;
+        return (
+          <div key={s.id} className={`strip ${audible ? "" : "off"}`}>
+            <div className="strip-top"><span>{s.label}</span><b>{Math.round(st.vol * 100)}</b></div>
+            <input className="slider strip-slider" type="range" min={0} max={1} step={0.01} value={st.vol}
+              disabled={!p.stemsReady} onChange={(e) => p.onStem(s.id, { vol: Number(e.target.value) })} aria-label={`${s.label} volume`} />
+            <div className="strip-meter"><i style={{ transform: `scaleX(${audible ? st.vol : 0})` }} /></div>
+            <div className="strip-bottom">
+              <div className="ms-row">
+                <button type="button" className={`ms m ${st.mute ? "on" : ""}`} disabled={!p.stemsReady} onClick={() => p.onStem(s.id, { mute: !st.mute })} aria-label={`Mute ${s.label}`} aria-pressed={st.mute}>M</button>
+                <button type="button" className={`ms s ${st.solo ? "on" : ""}`} disabled={!p.stemsReady} onClick={() => p.onStem(s.id, { solo: !st.solo })} aria-label={`Solo ${s.label}`} aria-pressed={st.solo}>S</button>
+              </div>
+              <em>{s.note}</em>
+            </div>
+          </div>
+        );
+      })}
+      {!p.stemsReady && <div className="mixer-lock"><Icon name="clock" size={14} />Demucs is splitting stems — the mixer unlocks automatically.</div>}
+    </div>
+  );
+}
+
+type Props = MixerProps & {
+  tab: DockTab;
+  onTab: (t: DockTab) => void;
   midiStatus: string;
   onConnectMidi: () => void;
   curTones: number[];
   curRoot: number;
   onNote: (m: number) => void;
-  stems: StemState;
-  onStem: (id: StemId, patch: Partial<StemState[StemId]>) => void;
-  gainOf: (id: StemId) => number;
+  log: LogEntry[];
   onClose: () => void;
 };
 
@@ -32,18 +66,24 @@ export default function Dock(p: Props) {
     },
   });
 
+  const status =
+    p.tab === "keys" ? p.midiStatus
+      : p.tab === "stems" ? (p.stemsReady ? "5 stems · synth preview" : `Splitting stems · ${Math.floor(p.stemsPct)}%`)
+        : `${p.log.length} events`;
+
   return (
-    <section className="dock" aria-label={p.tab === "keys" ? "Keyboard" : "Stem mixer"}>
+    <section className="dock" aria-label={p.tab === "keys" ? "Keyboard" : p.tab === "stems" ? "Stems" : "Analysis log"}>
       <div className="dock-head">
         <Segmented size="sm" value={p.tab} onChange={p.onTab} label="Dock panel"
           options={[
+            { value: "stems", label: <><Icon name="sliders" size={14} />Stems{!p.stemsReady && <em>{Math.floor(p.stemsPct)}%</em>}</> },
             { value: "keys", label: <><Icon name="piano" size={14} />Keyboard</> },
-            { value: "mixer", label: <><Icon name="sliders" size={14} />Mixer{!p.stemsReady && <em>{Math.floor(p.stemsPct)}%</em>}</> },
+            { value: "analysis", label: <><Icon name="pulse" size={14} />Analysis</> },
           ]} />
         {p.tab === "keys" && (
           <button type="button" className="btn btn-sm" onClick={p.onConnectMidi}><Icon name="cable" size={14} />Connect MIDI</button>
         )}
-        <span className="dock-status">{p.tab === "keys" ? p.midiStatus : p.stemsReady ? "5 stems · synth preview" : `Splitting stems · ${Math.floor(p.stemsPct)}%`}</span>
+        <span className="dock-status">{status}</span>
         <button type="button" className="icon-btn dock-close" onClick={p.onClose} aria-label="Close dock"><Icon name="x" size={15} /></button>
       </div>
 
@@ -70,28 +110,17 @@ export default function Dock(p: Props) {
             })}
           </div>
         </div>
+      ) : p.tab === "stems" ? (
+        <StemMixer stemsReady={p.stemsReady} stemsPct={p.stemsPct} stems={p.stems} onStem={p.onStem} gainOf={p.gainOf} />
       ) : (
-        <div className={`dock-body mixer-body ${p.stemsReady ? "" : "locked"}`}>
-          {STEMS.map((s) => {
-            const st = p.stems[s.id];
-            const audible = p.gainOf(s.id) > 0;
-            return (
-              <div key={s.id} className={`strip ${audible ? "" : "off"}`}>
-                <div className="strip-top"><span>{s.label}</span><b>{Math.round(st.vol * 100)}</b></div>
-                <input className="slider strip-slider" type="range" min={0} max={1} step={0.01} value={st.vol}
-                  disabled={!p.stemsReady} onChange={(e) => p.onStem(s.id, { vol: Number(e.target.value) })} aria-label={`${s.label} volume`} />
-                <div className="strip-meter"><i style={{ transform: `scaleX(${audible ? st.vol : 0})` }} /></div>
-                <div className="strip-bottom">
-                  <div className="ms-row">
-                    <button type="button" className={`ms m ${st.mute ? "on" : ""}`} disabled={!p.stemsReady} onClick={() => p.onStem(s.id, { mute: !st.mute })} aria-label={`Mute ${s.label}`} aria-pressed={st.mute}>M</button>
-                    <button type="button" className={`ms s ${st.solo ? "on" : ""}`} disabled={!p.stemsReady} onClick={() => p.onStem(s.id, { solo: !st.solo })} aria-label={`Solo ${s.label}`} aria-pressed={st.solo}>S</button>
-                  </div>
-                  <em>{s.note}</em>
-                </div>
-              </div>
-            );
-          })}
-          {!p.stemsReady && <div className="mixer-lock"><Icon name="clock" size={14} />Demucs is splitting stems — the mixer unlocks automatically.</div>}
+        <div className="dock-body log-body">
+          {p.log.length === 0 && <p className="hint">No analysis events yet.</p>}
+          {p.log.map((l, i) => (
+            <div key={i} className={`log-line ${l.kind}`}>
+              <span className="log-t">{fmt(l.t)}</span>
+              <span className="log-m">{l.msg}</span>
+            </div>
+          ))}
         </div>
       )}
     </section>

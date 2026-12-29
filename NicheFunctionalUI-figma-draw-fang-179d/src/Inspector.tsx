@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { Icon, Segmented } from "./ui";
 import { Switch } from "./components/ui/switch";
 import { Slider } from "./components/ui/slider";
 import { Button } from "./components/ui/button";
-import { Badge } from "./components/ui/badge";
-import { clamp } from "./workbench";
+import { clamp, type PresetName } from "./workbench";
+import type { Instrument } from "./settings";
 import type { ChordBlockMode, ChordDiagramSize, UiCustomization } from "./customize";
 
 export type Ramp = { on: boolean; step: number; max: number };
@@ -44,6 +44,10 @@ type Props = {
   ui: UiCustomization;
   onUiChange: (next: UiCustomization) => void;
   onOpenCustomize: () => void;
+  instrument: Instrument;
+  onInstrument: (v: Instrument) => void;
+  onPreset: (name: PresetName) => void;
+  onResizeStart?: (e: ReactPointerEvent) => void;
 };
 
 export default function Inspector(p: Props) {
@@ -63,9 +67,9 @@ export default function Inspector(p: Props) {
 
   return (
     <aside className="inspector" aria-label="Inspector">
+      {p.onResizeStart && <i className="rsz rsz-insp" onPointerDown={p.onResizeStart} aria-hidden="true" />}
       <div className="panel-head">
         <span>Inspector</span>
-        <Badge variant="default" className="px-2 py-0 text-[10px]">shadcn</Badge>
       </div>
       <div className="panel-scroll inspector-scroll">
         {sec("chords", "Guitar chords", p.ui.chordBlockMode === "all" ? "All blocks" : p.ui.chordBlockMode === "active" ? "Active" : "Hidden", (
@@ -112,6 +116,19 @@ export default function Inspector(p: Props) {
                 <SlidersHorizontal className="h-3.5 w-3.5" />Customize UI
               </Button>
             </div>
+          </>
+        ))}
+
+        {sec("instrument", "Instrument", p.instrument, (
+          <>
+            <Segmented size="sm" value={p.instrument} onChange={p.onInstrument} label="Instrument"
+              options={[
+                { value: "piano", label: "Piano", title: "Note names on the chart" },
+                { value: "guitar", label: "Guitar", title: "Chord diagrams" },
+                { value: "bass", label: "Bass", title: "Bass note under each chord" },
+                { value: "chords", label: "Chords", title: "Chord names only" },
+              ]} />
+            <p className="hint">Piano and bass also light up the on-screen keyboard. Guitar shows fingering diagrams on single-chord bars.</p>
           </>
         ))}
 
@@ -229,6 +246,13 @@ export default function Inspector(p: Props) {
             <Button variant="secondary" size="sm" className="w-full" onClick={() => p.run("view.focus")} data-command="view.focus">
               <Icon name="focus" size={14} />Toggle focus mode
             </Button>
+            <div className="field-label" style={{ marginTop: 10 }}>Layout presets</div>
+            <div className="chip-row">
+              {([["practice", "Practice"], ["edit", "Edit"], ["perform", "Perform"]] as [PresetName, string][]).map(([id, label]) => (
+                <button key={id} type="button" className="chip" onClick={() => p.onPreset(id)}>{label}</button>
+              ))}
+            </div>
+            <p className="hint">Presets rearrange panels, tabs and the dock. Your sizes and open panels are remembered.</p>
           </>
         ))}
       </div>

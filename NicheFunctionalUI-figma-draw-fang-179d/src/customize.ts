@@ -22,7 +22,6 @@ export type UiCustomization = {
   showBarNumbers: boolean;
   showBeatDots: boolean;
   showStatusBar: boolean;
-  showFps: boolean;
   sideWidth: number;
   inspectorWidth: number;
   dockHeight: number;
@@ -46,7 +45,6 @@ export const DEFAULT_CUSTOMIZATION: UiCustomization = {
   showBarNumbers: true,
   showBeatDots: true,
   showStatusBar: true,
-  showFps: true,
   sideWidth: 288,
   inspectorWidth: 312,
   dockHeight: 164,
@@ -133,9 +131,9 @@ export const DENSITY_MAP: Record<DensityId, { pad: string; gap: string; minH: st
 };
 
 export const DIAGRAM_SIZE_PX: Record<ChordDiagramSize, number> = {
-  sm: 40,
-  md: 52,
-  lg: 68,
+  sm: 34,
+  md: 44,
+  lg: 58,
 };
 
 const STORAGE_KEY = "practice-room.ui-customization.v1";
@@ -166,7 +164,6 @@ export function sanitizeCustomization(raw: unknown): UiCustomization {
     showBarNumbers: o.showBarNumbers !== false,
     showBeatDots: o.showBeatDots !== false,
     showStatusBar: o.showStatusBar !== false,
-    showFps: o.showFps !== false,
     sideWidth: clampNum(o.sideWidth, 220, 420, d.sideWidth),
     inspectorWidth: clampNum(o.inspectorWidth, 260, 460, d.inspectorWidth),
     dockHeight: clampNum(o.dockHeight, 120, 260, d.dockHeight),

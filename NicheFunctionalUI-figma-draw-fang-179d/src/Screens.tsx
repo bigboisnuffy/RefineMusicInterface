@@ -52,12 +52,6 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
   const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const date = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
   const first = tracks.find(ready) ?? tracks[0];
-  const week = [12, 30, 0, 24, 41, 18, 24];
-  const days = ["M", "T", "W", "T", "F", "S", "S"];
-  const total = week.reduce((a, b) => a + b, 0);
-  const goal = 180;
-  const pct = Math.min(100, Math.round((total / goal) * 100));
-  const C = 2 * Math.PI * 28;
   return (
     <div className="screen home">
       <div className="page-head">
@@ -92,31 +86,6 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
             </button>
             <button className="btn btn-secondary btn-lg" onClick={() => onOpen(first)}>Open song</button>
           </div>
-        </section>
-
-        <section className="card-surface week">
-          <div className="card-head"><span className="eyebrow">This week</span><span className="dim">Goal {goal} min</span></div>
-          <div className="week-top">
-            <div className="big-stat"><b>{total}</b><span>minutes</span></div>
-            <div className="ring" aria-label={`${pct}% of weekly goal`}>
-              <svg width="72" height="72" viewBox="0 0 72 72">
-                <circle cx="36" cy="36" r="28" fill="none" stroke="rgba(255,255,255,.09)" strokeWidth="6" />
-                <circle cx="36" cy="36" r="28" fill="none" stroke="#0a84ff" strokeWidth="6" strokeLinecap="round"
-                  strokeDasharray={C} strokeDashoffset={C * (1 - pct / 100)} transform="rotate(-90 36 36)" />
-              </svg>
-              <b>{pct}%</b>
-            </div>
-          </div>
-          <div className="bars">
-            {week.map((m, i) => (
-              <div key={i} className={i === 6 ? "today" : ""}>
-                <span className="bar-val">{m > 0 ? m : ""}</span>
-                <div className="bar-track"><i style={{ transform: `scaleY(${Math.max(0.05, m / 45)})` }} /></div>
-                <span>{days[i]}</span>
-              </div>
-            ))}
-          </div>
-          <p className="dim">Sample figures. Practice time is tracked once real sessions are logged.</p>
         </section>
 
         <section className="card-surface quick">
@@ -267,6 +236,16 @@ export function Settings() {
         <div className="line">
           <div><b>MIDI playback</b><span>Play the built-in synth backing (drums, bass, guitar, keys). Off by default; the chord chart and playhead work without it.</span></div>
           <Switch on={s.midiPlayback} label="MIDI playback" onChange={(midiPlayback) => set({ midiPlayback })} />
+        </div>
+        <div className="line">
+          <div><b>Instrument</b><span>Piano shows note names on the chart, guitar shows chord diagrams, bass shows the bass note, Chords shows names only.</span></div>
+          <Segmented value={s.instrument} onChange={(instrument) => set({ instrument })} label="Instrument"
+            options={[
+              { value: "piano", label: "Piano" },
+              { value: "guitar", label: "Guitar" },
+              { value: "bass", label: "Bass" },
+              { value: "chords", label: "Chords" },
+            ]} />
         </div>
         <div className="line">
           <div><b>Count-in before playback</b><span>Four clicks at the chosen speed.</span></div>

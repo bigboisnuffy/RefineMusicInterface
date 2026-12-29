@@ -47,6 +47,7 @@ export const DEFAULT_BINDS: KeyBinds = {
   "panel.dock": "Mod+J",
   "panel.inspector": "Mod+Shift+B",
   "palette.open": "Mod+K",
+  "help.open": "?",
 };
 
 /** Accepts only a plain object whose values are strings, so corrupted storage can never crash spreads or Object.entries. */

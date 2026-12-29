@@ -5,19 +5,22 @@ import type { Track } from "./Screens";
 import { Engine, type StemId } from "./audio";
 import { SECTION_TONE, SONG, type Bar, type Section } from "./song";
 import {
-  chordBass, chordRoot, chordTones, isValidChord, prefersFlats, simplifyChord, transposeChord,
+  chordBass, chordRoot, chordTones, isValidChord, noteName, prefersFlats, simplifyChord, transposeChord,
 } from "./theory";
 import {
   DEFAULT_BINDS, buildControlManifest, comboOf, downloadText, loadBinds, loadMidiBinds, prettyCombo,
   saveBinds, saveMidiBinds, type ControlCommand, type KeyBinds, type MidiBinds,
 } from "./controls";
-import { Icon, type IconName } from "./ui";
+import { Icon, Segmented, type IconName } from "./ui";
 import {
-  BG_BASE_MS, BG_STAGES, clamp, fmt, HI, LO, ROOT_PC_NAMES, STAGES, STEMS, TICK,
-  type DockTab, type LeftTab, type NamedLoop, type StemState,
+  BG_BASE_MS, BG_STAGES, DEFAULT_LAYOUT, LAYOUT_PRESETS, clamp, fmt, HI, LO, ROOT_PC_NAMES, STAGES, STEMS, TICK,
+  loadLayout, saveLayout,
+  type CentreTab, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName, type SplitTab, type StemState,
 } from "./workbench";
 import SidePanel from "./SidePanel";
-import Dock from "./Dock";
+import Dock, { type LogEntry } from "./Dock";
+import SeekBar from "./SeekBar";
+import { LyricsPane, PianoRoll } from "./centre";
 import Inspector, { type Ramp } from "./Inspector";
 import ControlLinker from "./ControlLinker";
 import ChordChart, { type ChordEntry } from "./ChordChart";
@@ -58,7 +61,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const artist = track.artist;
   // Only the bundled demo track has a real chart and synth; other library entries open an honest notice.
   const available = track.demo === true;
-  const [prefs] = useState(loadSettings);
+  const [prefs, setPrefs] = useState(loadSettings);
   const engineRef = useRef<Engine | null>(null);
   if (!engineRef.current) engineRef.current = new Engine();
   const engine = engineRef.current;
@@ -101,16 +104,35 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const compact = useMediaQuery("(max-width: 1000px)");
   const tight = useMediaQuery("(max-width: 1240px)");
 
-  // ---- workbench layout & view (narrow windows start with panels tucked away)
-  const [leftTab, setLeftTab] = useState<LeftTab | null>(() => (window.innerWidth > 1180 ? "songs" : null));
-  const [dockOpen, setDockOpen] = useState(false);
-  const [dockTab, setDockTab] = useState<DockTab>("keys");
-  const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 1300);
+  // ---- workbench layout & view (persisted; narrow windows start with panels tucked away)
+  const [layout, setLayout] = useState<LayoutPref>(() => {
+    const saved = loadLayout();
+    const narrow = window.innerWidth < 1280;
+    const noInsp = window.innerWidth < 1500;
+    return {
+      ...DEFAULT_LAYOUT, ...saved,
+      // Small windows always start collapsed, even if a wider session left panels open.
+      leftTab: narrow ? null : (saved.leftTab ?? "songs"),
+      inspectorOpen: noInsp ? false : (saved.inspectorOpen ?? true),
+    };
+  });
+  const { leftTab, inspectorOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW } = layout;
+  const setL = useCallback((patch: Partial<LayoutPref> | ((l: LayoutPref) => Partial<LayoutPref>)) =>
+    setLayout((l) => ({ ...l, ...(typeof patch === "function" ? patch(l) : patch) })), []);
+  const setLeftTab = useCallback((v: LeftTab | null | ((t: LeftTab | null) => LeftTab | null)) =>
+    setL((l) => ({ leftTab: typeof v === "function" ? v(l.leftTab) : v })), [setL]);
+  const setInspectorOpen = useCallback((v: boolean | ((x: boolean) => boolean)) =>
+    setL((l) => ({ inspectorOpen: typeof v === "function" ? v(l.inspectorOpen) : v })), [setL]);
+  const setDockOpen = useCallback((v: boolean | ((x: boolean) => boolean)) =>
+    setL((l) => ({ dockOpen: typeof v === "function" ? v(l.dockOpen) : v })), [setL]);
+  const setDockTab = useCallback((v: DockTab) => setL({ dockTab: v }), [setL]);
+  useEffect(() => { saveLayout(layout); }, [layout]);
   const [closedSecs, setClosedSecs] = useState<Record<string, boolean>>({});
   const [perRow, setPerRow] = useState(4);
   const [follow, setFollow] = useState(true);
   const [showLyrics, setShowLyrics] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [ui, setUi] = useState<UiCustomization>(loadCustomization);
   const [customOpen, setCustomOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -121,16 +143,23 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const [listening, setListening] = useState<string | null>(null);
   const [midiLearning, setMidiLearning] = useState<string | null>(null);
   const focusPrev = useRef<{ leftTab: LeftTab | null; dockOpen: boolean; inspectorOpen: boolean } | null>(null);
-  const uiRef = useRef({ paletteOpen, linkerOpen, sheetOpen });
-  uiRef.current = { paletteOpen, linkerOpen, sheetOpen };
+  const uiRef = useRef({ paletteOpen, linkerOpen, sheetOpen, helpOpen });
+  uiRef.current = { paletteOpen, linkerOpen, sheetOpen, helpOpen };
 
   // ---- stems
   const [stems, setStems] = useState<StemState>(STEM_DEFAULTS);
+
+  // ---- analysis event log (bottom dock)
+  const [log, setLog] = useState<LogEntry[]>([{ t: 0, msg: "Project opened — analysis pipeline queued", kind: "info" }]);
+  const t0Ref = useRef(Date.now());
 
   // ---- analysis (simulated progress; the real pipeline is a separate process)
   const [procMode, setProcMode] = useState<"gpu" | "light">(prefs.mode);
   const [quality, setQuality] = useState<"fast" | "best">(prefs.quality);
   const [progress, setProgress] = useState<Record<string, number>>({ stems: 0, notes: 0, sections: 0, lyrics: 0 });
+  const [failedStages, setFailedStages] = useState<string[]>([]);
+  const instrument = prefs.instrument;
+  const analysing = BG_STAGES.find((s) => (progress[s] ?? 0) < 100 && !failedStages.includes(s));
 
   // ---- MIDI input (free-play keys & control links)
   const [midiStatus, setMidiStatus] = useState("No MIDI keyboard connected · use the keys on screen");
@@ -162,6 +191,16 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     return [...map.values()].sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
   }, [bars, semis, capo, simple, flats]);
   const stemsReady = progress.stems >= 100;
+  // Chord-change markers for the timeline: one tick wherever the sounding chord name changes.
+  const chordMarks = useMemo(() => {
+    const out: { beat: number; name: string }[] = [];
+    let prev = "";
+    events.forEach((e) => {
+      const n = disp(e.name);
+      if (n !== prev) { out.push({ beat: e.start, name: n }); prev = n; }
+    });
+    return out;
+  }, [events, disp]);
   const done = (s: string) => (progress[s] ?? 0) >= 100;
   const anySolo = Object.values(stems).some((s) => s.solo);
   const gainOf = (id: StemId) => {
@@ -182,9 +221,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const shownBeat = useRef(startBar * 4);
   const headRef = useRef<HTMLDivElement | null>(null);
-  const progRef = useRef<HTMLDivElement | null>(null);
   const timeRef = useRef<HTMLElement | null>(null);
-  const fpsRef = useRef<HTMLSpanElement | null>(null);
   const paletteListRef = useRef<HTMLUListElement | null>(null);
   const cmdRef = useRef<ControlCommand[]>([]);
   const bindsRef = useRef(binds);
@@ -196,11 +233,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const midiLearnRef = useRef<string | null>(null);
   midiLearnRef.current = midiLearning;
   const midiAccessRef = useRef<any>(null);
-  const lastScrub = useRef(-1);
 
   // Per-frame visuals are written straight to the DOM (transform only) so React never re-renders at 60fps.
   const paint = (p: number) => {
-    if (progRef.current) progRef.current.style.transform = `translate3d(${clamp(p / total, 0, 1) * 100}cqw,0,0)`;
     if (timeRef.current) timeRef.current.textContent = fmt((p * 60) / SONG.bpm);
     if (headRef.current) headRef.current.style.transform = `translate3d(${(p % 4) * 25}cqw,0,0)`;
   };
@@ -229,13 +264,26 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   }, []);
 
   // ---- analysis simulation: the timer only runs while a background stage is unfinished
-  const anyPending = BG_STAGES.some((s) => (progress[s] ?? 0) < 100);
-  const reanalyse = useCallback(() => setProgress({ stems: 0, notes: 0, sections: 0, lyrics: 0 }), []);
+  const failedRef = useRef<string[]>([]);
+  failedRef.current = failedStages;
+  const stageActive = (s: string, p: Record<string, number>) => (p[s] ?? 0) < 100 && !failedRef.current.includes(s);
+  const anyPending = BG_STAGES.some((s) => stageActive(s, progress));
+  const reanalyse = useCallback(() => { setFailedStages([]); setProgress({ stems: 0, notes: 0, sections: 0, lyrics: 0 }); }, []);
+  const retryStage = useCallback((id: string) => setFailedStages((f) => f.filter((x) => x !== id)), []);
+  // Demo hook: mark the currently running (or next queued) stage as failed so the
+  // failed/retry UI can be exercised without a real model pipeline.
+  const simulateFail = useCallback(() => {
+    setProgress((p) => {
+      const target = BG_STAGES.find((s) => (p[s] ?? 0) < 100 && !failedRef.current.includes(s));
+      if (target) setFailedStages((f) => (f.includes(target) ? f : [...f, target]));
+      return p;
+    });
+  }, []);
   useEffect(() => {
     if (!anyPending) return;
     const t = window.setInterval(() => {
       setProgress((p) => {
-        const cur = BG_STAGES.find((s) => p[s] < 100);
+        const cur = BG_STAGES.find((s) => stageActive(s, p));
         if (!cur) return p;
         const mul = (procMode === "light" ? 1.8 : 1) * (quality === "best" ? 1.5 : 1);
         return { ...p, [cur]: Math.min(100, p[cur] + 100 / ((BG_BASE_MS[cur] * mul) / TICK)) };
@@ -243,6 +291,27 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     }, TICK);
     return () => window.clearInterval(t);
   }, [anyPending, procMode, quality]);
+
+  // ---- analysis log: diff stage progress and record transitions
+  const prevProg = useRef<Record<string, number>>({ ...progress });
+  const prevFailed = useRef<string[]>([]);
+  useEffect(() => {
+    const add: LogEntry[] = [];
+    const t = (Date.now() - t0Ref.current) / 1000;
+    STAGES.forEach((s) => {
+      const pct = progress[s.id] ?? 0;
+      const was = prevProg.current[s.id] ?? 0;
+      const failed = failedStages.includes(s.id);
+      if (pct === 0 && was === 0 && analysing === s.id) add.push({ t, msg: `${s.label} started — ${s.tool}`, kind: "info" });
+      if (!failed && was < 100 && pct >= 100) add.push({ t, msg: `${s.label} finished — ${s.tool}`, kind: "ok" });
+      if (failed && !prevFailed.current.includes(s.id)) add.push({ t, msg: `${s.label} failed — ${s.tool} reported an error`, kind: "err" });
+      if (!failed && prevFailed.current.includes(s.id) && pct < 100) add.push({ t, msg: `${s.label} retry queued`, kind: "info" });
+    });
+    if (add.length) setLog((l) => [...l.slice(-199), ...add]);
+    prevProg.current = { ...progress };
+    prevFailed.current = [...failedStages];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progress, failedStages, analysing]);
 
   // ---- editing
   const commit = (next: Bar[]) => {
@@ -407,31 +476,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (!playing) return;
     let raf = 0;
     let last = performance.now();
-    let frames = 0;
-    let fpsAt = last;
     const frame = (ts: number) => {
       const L = live.current;
       const dt = Math.min(0.1, (ts - last) / 1000);
       last = ts;
       const bd = 60 / (SONG.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
-
-      // Frame-rate readout lives inside the one playback loop and writes straight to the DOM.
-      frames++;
-      if (ts - fpsAt >= 500) {
-        const el = fpsRef.current;
-        if (el) {
-          const rate = Math.round((frames * 1000) / (ts - fpsAt));
-          el.textContent = `${rate} fps`;
-          const host = el.parentElement;
-          if (host) {
-            host.classList.toggle("good", rate >= 55);
-            host.classList.toggle("warn", rate < 55);
-          }
-        }
-        frames = 0;
-        fpsAt = ts;
-      }
 
       const c = countRef.current;
       if (c.active) {
@@ -483,14 +533,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       }
     };
     raf = requestAnimationFrame(frame);
-    return () => {
-      cancelAnimationFrame(raf);
-      const el = fpsRef.current;
-      if (el) {
-        el.textContent = "— fps";
-        el.parentElement?.classList.remove("good", "warn");
-      }
-    };
+    return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
 
@@ -503,6 +546,29 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     setPos(bar * 4);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Beat-precise seek for the timeline (bar granularity is kept for the chart).
+  const seekBeat = useCallback((beat: number) => {
+    const b = clamp(Math.floor(beat), 0, total - 0.01);
+    posRef.current = b;
+    anchor.current = Math.floor(b / 4);
+    lastBeat.current = b - 1;
+    shownBeat.current = b;
+    paint(b);
+    setPos(b);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [total]);
+
+  // Dragging a loop handle on the timeline moves that edge (bar-snapped).
+  const loopDrag = useCallback((end: "a" | "b", bar: number) => {
+    setLoop((l) => {
+      const n = l ? { ...l, [end]: clamp(bar, 0, bars.length - 1) } : { a: bar, b: bar };
+      if (n.a > n.b) n[end === "a" ? "b" : "a"] = n[end];
+      return n;
+    });
+    setLoopOn(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bars.length]);
 
   const togglePlay = useCallback(() => {
     engine.init();
@@ -543,6 +609,27 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     setMidiLearning(null);
   };
   const exportLinks = () => downloadText("practice-room-controls.json", JSON.stringify(buildControlManifest(commands, binds, midiBinds), null, 2));
+
+  // ---- workspace presets & panel resizing
+  const applyPreset = (name: PresetName) => setL(LAYOUT_PRESETS[name]);
+  const startResize = (which: "side" | "insp") => (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = which === "side" ? layout.sideW : layout.inspW;
+    const min = which === "side" ? 200 : 220;
+    const max = which === "side" ? 480 : 560;
+    const move = (ev: PointerEvent) => {
+      const d = ev.clientX - x0;
+      const w = clamp(w0 + (which === "side" ? d : -d), min, max);
+      setL(which === "side" ? { sideW: w } : { inspW: w });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   // ---- command registry: every action is a command with a stable id, so keys, MIDI and app code can link to it
   const commands: ControlCommand[] = [
@@ -601,16 +688,24 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       } else {
         const prev = focusPrev.current;
         setLeftTab(prev?.leftTab ?? "songs");
-        setDockOpen(prev?.dockOpen ?? true);
-        setInspectorOpen(prev?.inspectorOpen ?? true);
+        setDockOpen(prev?.dockOpen ?? false);
+        setInspectorOpen(prev?.inspectorOpen ?? window.innerWidth >= 1500);
       }
     } },
     { id: "panel.left", label: "Toggle side panel", description: "Show or hide the activity side panel.", group: "Layout", run: () => setLeftTab((t) => (t ? null : "songs")) },
     { id: "panel.dock", label: "Toggle bottom dock", description: "Show or hide the keyboard and mixer dock.", group: "Layout", run: () => setDockOpen((v) => !v) },
     { id: "panel.inspector", label: "Toggle inspector", description: "Show or hide the right-hand inspector.", group: "Layout", run: () => setInspectorOpen((v) => !v) },
+    { id: "view.tab.chords", label: "Centre tab: Chords", description: "Show the chord chart in the centre pane.", group: "View", run: () => setL({ centreTab: "chords" }) },
+    { id: "view.tab.roll", label: "Centre tab: Piano roll", description: "Show the harmonic piano roll in the centre pane.", group: "View", run: () => setL({ centreTab: "roll" }) },
+    { id: "view.tab.lyrics", label: "Centre tab: Lyrics", description: "Show lyrics in the centre pane.", group: "View", run: () => setL({ centreTab: "lyrics" }) },
+    { id: "view.split", label: "Toggle split view", description: "Show two centre panes side by side.", group: "View", run: () => setL((l) => ({ split: !l.split })) },
+    { id: "layout.practice", label: "Layout: Practice", description: "Chords only, inspector open, dock closed.", group: "Layout", run: () => applyPreset("practice") },
+    { id: "layout.edit", label: "Layout: Edit", description: "Chords + piano roll split, analysis dock open.", group: "Layout", run: () => applyPreset("edit") },
+    { id: "layout.perform", label: "Layout: Perform", description: "Lyrics + chords, keyboard dock, panels hidden.", group: "Layout", run: () => applyPreset("perform") },
     { id: "palette.open", label: "Open command palette", description: "Search and run any command.", group: "Layout", run: () => {
       setQuery(""); setSel(0); setLinkerOpen(false); setSheetOpen(false); setPaletteOpen((v) => !v);
     } },
+    { id: "help.open", label: "Keyboard shortcuts", description: "Show every command and its key binding.", group: "Layout", run: () => setHelpOpen((v) => !v) },
   ];
   cmdRef.current = commands;
 
@@ -639,6 +734,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         return;
       }
       const ui = uiRef.current;
+      if (ui.helpOpen) {
+        if (e.key === "Escape" || combo === bindsRef.current["help.open"]) { e.preventDefault(); setHelpOpen(false); }
+        return;
+      }
       if (ui.paletteOpen) {
         if (e.key === "Escape" || combo === bindsRef.current["palette.open"]) { e.preventDefault(); setPaletteOpen(false); }
         return;
@@ -727,7 +826,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const run = (id: string) => commands.find((c) => c.id === id)?.run();
   const keyOf = (id: string) => prettyCombo(binds[id] ?? "");
   const toggleSec = (id: string) => setClosedSecs((c) => ({ ...c, [id]: !c[id] }));
-  const analysing = BG_STAGES.find((s) => (progress[s] ?? 0) < 100);
   const effBpm = Math.round((SONG.bpm * speed) / 100);
   const origKeyName = transposeChord(ROOT_PC_NAMES[SONG.keyPc], 0, flats);
   const newKeyName = transposeChord(ROOT_PC_NAMES[SONG.keyPc], semis, flats);
@@ -748,19 +846,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const leftTabs: { id: LeftTab; label: string; icon: IconName }[] = [
     { id: "songs", label: "Songs", icon: "library" },
     { id: "loops", label: "Loops", icon: "loop" },
+    { id: "sections", label: "Sections", icon: "target" },
+    { id: "mixer", label: "Mixer", icon: "sliders" },
     { id: "analysis", label: "Analysis", icon: "pulse" },
-    { id: "controls", label: "Controls", icon: "sliders" },
+    { id: "controls", label: "Controls", icon: "command" },
   ];
-
-  const timelineSeek = (clientX: number, el: HTMLDivElement) => {
-    const r = el.getBoundingClientRect();
-    const bar = clamp(Math.floor(((clientX - r.left) / r.width) * bars.length), 0, bars.length - 1);
-    if (bar !== lastScrub.current) {
-      lastScrub.current = bar;
-      anchor.current = bar;
-      seek(bar);
-    }
-  };
 
   if (!available) {
     return (
@@ -799,7 +889,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   }
 
   return (
-    <div className={`wb ${leftTab ? "" : "no-left"} ${inspectorOpen ? "" : "no-right"} ${dockOpen ? "" : "no-dock"}`}>
+    <div className={`wb ${leftTab ? "" : "no-left"} ${inspectorOpen ? "" : "no-right"} ${dockOpen ? "" : "no-dock"} ${ui.showStatusBar ? "" : "no-status"}`}
+      style={{ "--side-w": `${sideW}px`, "--insp-w": `${inspW}px` } as React.CSSProperties}>
       {/* ---------- title bar ---------- */}
       <header className="titlebar">
         <button type="button" className="tb-back" onClick={() => { if (playingRef.current) togglePlay(); onBack(); }}><Icon name="back" size={15} /><span>{backLabel}</span></button>
@@ -809,12 +900,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           <strong>{title}</strong>
           <span className="tb-artist">{artist}</span>
         </div>
+        {ui.showTitlePills && (
         <div className="tb-pills">
           <span className="pill-tag"><i className="dot blue" />{newKeyName} major{semis ? ` · was ${origKeyName}` : ""}</span>
           <span className="pill-tag">{SONG.bpm} bpm</span>
           <span className="pill-tag">4/4</span>
           <span className="pill-tag">{bars.length} bars</span>
         </div>
+        )}
         <button type="button" className="palette-trigger" onClick={() => run("palette.open")} data-command="palette.open">
           <Icon name="search" size={14} /><span>Search commands</span><kbd>{keyOf("palette.open")}</kbd>
         </button>
@@ -853,8 +946,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         <SidePanel key={leftTab}
           tab={leftTab} title={title} artist={artist} named={named} loop={loop} loopOn={loopOn} loopName={loopName} setLoopName={setLoopName}
           saveLoop={saveLoop} loadLoop={loadLoop} deleteLoop={deleteLoop} setSectionLoop={setSectionLoop} sectionsReady={sectionsReady}
+          stemsReady={stemsReady} stemsPct={progress.stems ?? 0} stems={stems} onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
+          onResizeStart={startResize("side")}
           procMode={procMode} quality={quality} onProcMode={changeProcMode} onQuality={changeQuality}
-          reanalyse={reanalyse} progress={progress} analysing={analysing}
+          reanalyse={reanalyse} progress={progress} analysing={analysing} failed={failedStages}
+          onRetryStage={retryStage} onSimulateFail={simulateFail}
           commands={commands} binds={binds} midiBinds={midiBinds} listening={listening} setListening={startListening} resetBinds={resetBinds}
           openLinker={() => { setListening(null); setLinkerOpen(true); }} exportLinks={exportLinks} />
       )}
@@ -876,19 +972,21 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
             </div>
 
             <div className="now-card">
-              <div className="now-top"><span>Now playing</span>{capo > 0 && <em>capo {capo} · shape {transposeChord(curName, -capo, false)}</em>}</div>
-              <div className="now-bottom">
-                <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
-                <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
+              <div className="now-card-main">
+                <div className="now-top"><span>Now playing</span>{capo > 0 && <em>capo {capo} · shape {transposeChord(curName, -capo, false)}</em>}</div>
+                <div className="now-bottom">
+                  <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
+                  <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
+                </div>
+                <div className="now-meta">{keyInfo} · {SONG.bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
               </div>
-              <div className="now-meta">{keyInfo} · {SONG.bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
             </div>
 
             <div className="tp-tools">
               <button type="button" className={`chip-toggle ${loopOn ? "on" : ""}`} onClick={() => run("loop.toggle")} disabled={!loop} title={`Loop · ${keyOf("loop.toggle")}`} data-command="loop.toggle"><Icon name="loop" size={13} /><span>Loop</span></button>
-              <button type="button" className={`chip-toggle ${metro ? "on" : ""}`} onClick={() => run("click.toggle")} title={`Metronome · ${keyOf("click.toggle")}`} data-command="click.toggle"><Icon name="pulse" size={13} /><span>Click</span></button>
+              <button type="button" className={`chip-toggle ${metro ? "on" : ""}`} onClick={() => run("click.toggle")} title={`Metronome · ${keyOf("click.toggle")}`} data-command="click.toggle"><Icon name="pulse" size={13} /><span>Metronome</span></button>
               <button type="button" className={`chip-toggle ${countOn ? "on" : ""}`} onClick={() => run("countin.toggle")} title={`Count-in · ${keyOf("countin.toggle")}`} data-command="countin.toggle"><Icon name="clock" size={13} /><span>Count-in</span></button>
-              <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`MIDI playback ${midiPlayback ? "on" : "off"} · built-in synth backing${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>MIDI</span></button>
+              <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Backing</span></button>
               <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective`}>
                 <button type="button" onClick={() => run("speed.down")} aria-label="Slower by 5%"><Icon name="minus" size={13} /></button>
                 <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>
@@ -916,36 +1014,45 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           </div>
         </div>
 
-        <div className="timeline" onPointerDown={(e) => {
-          if ((e.target as HTMLElement).closest("button")) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
-          lastScrub.current = -1;
-          timelineSeek(e.clientX, e.currentTarget);
-        }} onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) timelineSeek(e.clientX, e.currentTarget);
-        }} onPointerUp={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-          lastScrub.current = -1;
-        }}>
-          {sectionsReady ? (
-            <div className="tl-sections">
-              {SONG.sections.map((s) => (
-                <button type="button" key={s.name + s.start} style={{ flex: s.len, ["--tone" as any]: SECTION_TONE[s.name] }}
-                  className={curBar >= s.start && curBar < s.start + s.len ? "on" : ""}
-                  onClick={(e) => { e.stopPropagation(); setSectionLoop(s); }} title={`Loop ${s.name} · bars ${s.start + 1}–${s.start + s.len}`}>
-                  <i /><span>{s.name}</span>
-                </button>
-              ))}
-            </div>
-          ) : <div className="tl-sections tl-pending"><span>Labelling sections…</span></div>}
-          <div className="tl-track">
-            {Array.from({ length: bars.length + 1 }, (_, i) => <i key={i} style={{ left: `${(i / bars.length) * 100}%` }} className={i % 4 === 0 ? "strong" : ""} />)}
+        {ui.showTimeline && (
+        <SeekBar
+          bars={bars.length} total={total} pos={pos} bpm={SONG.bpm}
+          loop={loop} loopOn={loopOn} named={named}
+          sections={SONG.sections} sectionsReady={sectionsReady}
+          chordMarks={chordMarks} follow={follow}
+          onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoadLoop={loadLoop} />
+        )}
+
+        {/* ---------- centre tabs ---------- */}
+        <div className="centre-tabs">
+          <div className="ct-tabs" role="tablist" aria-label="Centre view">
+            {([["chords", "Chords"], ["roll", "Piano roll"], ["lyrics", "Lyrics"]] as [CentreTab, string][]).map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={centreTab === id}
+                className={`ct-tab ${centreTab === id ? "on" : ""}`}
+                onClick={() => setL({ centreTab: id })}>{label}</button>
+            ))}
           </div>
-          {loop && <i className={`tl-loop ${loopOn ? "on" : ""}`} style={{ left: `${(loop.a / bars.length) * 100}%`, width: `${((loop.b - loop.a + 1) / bars.length) * 100}%` }} />}
-          <div className="tl-head" ref={(el) => { progRef.current = el; if (el) el.style.transform = `translate3d(${clamp(posRef.current / total, 0, 1) * 100}cqw,0,0)`; }} />
+          {split && (
+            <div className="ct-split-tabs">
+              <span className="ct-split-label">Right pane</span>
+              <Segmented size="sm" value={splitTab} onChange={(v) => setL({ splitTab: v as SplitTab })} label="Split pane"
+                options={[{ value: "roll", label: "Piano roll" }, { value: "lyrics", label: "Lyrics" }]} />
+            </div>
+          )}
+          <button type="button" className={`ct-split ${split ? "on" : ""}`} onClick={() => setL((l) => ({ split: !l.split }))}
+            aria-pressed={split} title="Split the centre into two panes">
+            <Icon name="copy" size={13} /><span>Split</span>
+          </button>
         </div>
 
-        <div className="chart">
+        <div className={`centre-body ${split ? "split" : ""}`}>
+          <section className="pane" aria-label={centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}>
+            <div className="pane-head">
+              <span>{centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}</span>
+              {centreTab === "chords" && <em>click a bar to seek · shift-click for a loop · double-click a chord to edit</em>}
+            </div>
+            {centreTab === "chords" && (
+            <div className="chart">
           {Array.from({ length: Math.ceil(bars.length / perRow) }, (_, r) => (
             <div key={r} className="chart-row" style={{ ["--per" as any]: perRow }} ref={(el) => { rowRefs.current[r] = el; }}>
               {bars.slice(r * perRow, r * perRow + perRow).map((bar, k) => {
@@ -960,8 +1067,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                     className={`bar-card ${isCur ? "cur" : ""} ${inLoop ? (loopOn ? "loop" : "loop-off") : ""} ${loop && bi === loop.a ? "la" : ""} ${loop && bi === loop.b ? "lb" : ""}`}
                     onClick={(e) => barClick(bi, e)}>
                     <div className="bar-top">
-                      <span className="bar-no">{String(bi + 1).padStart(2, "0")}</span>
-                      {sectionsReady && bi === sc.start && <span className="bar-tag"><i style={{ background: SECTION_TONE[sc.name] }} />{sc.name}</span>}
+                      {ui.showBarNumbers && <span className="bar-no">{String(bi + 1).padStart(2, "0")}</span>}
+                      {ui.showSectionTags && sectionsReady && bi === sc.start && <span className="bar-tag"><i style={{ background: SECTION_TONE[sc.name] }} />{sc.name}</span>}
                       <button type="button" className="bar-split" title={bar.cells.length === 1 ? "Split into two chords" : "Merge to one chord"}
                         aria-label={bar.cells.length === 1 ? `Split bar ${bi + 1}` : `Merge bar ${bi + 1}`}
                         onClick={(e) => { e.stopPropagation(); toggleSplit(bi); }}>{bar.cells.length === 1 ? "÷" : "="}</button>
@@ -985,16 +1092,24 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                                   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(null); }
                                 }} />
                             ) : (
-                              <span className="chord"><ChordLabel name={name} /></span>
+                              <>
+                                <span className="chord"><ChordLabel name={name} /></span>
+                                {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
+                                {instrument === "piano" && (
+                                  <span className="voicing">{chordTones(name).slice(0, 4).map((pc) => noteName(pc, flats)).join(" · ")}</span>
+                                )}
+                                {instrument === "bass" && (
+                                  <span className="voicing">{[chordRoot(name), (chordRoot(name) + 7) % 12].map((pc) => noteName(pc, flats)).join(" · ")}</span>
+                                )}
+                              </>
                             )}
-                            {capo > 0 && !isEd && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
                           </div>
                         );
                       })}
                     </div>
-                    {singleShape && <ChordDiagram name={singleShape} className="bar-cd" />}
+                    {singleShape && instrument === "guitar" && <ChordDiagram name={singleShape} className="bar-cd" />}
                     </div>
-                    <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>
+                    {ui.showBeatDots && <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
                     {lyricsReady && showLyrics && <div className="bar-lyric">{bar.lyric ?? "\u00A0"}</div>}
                     {isCur && <div className="bar-head" ref={(el) => { headRef.current = el; if (el) el.style.transform = `translate3d(${(posRef.current % 4) * 25}cqw,0,0)`; }} />}
                   </div>
@@ -1009,6 +1124,33 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
             </button>
           </div>
         </div>
+            )}
+            {centreTab === "roll" && (
+              <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={SONG.bpm}
+                onSeekBeat={seekBeat} follow={follow} />
+            )}
+            {centreTab === "lyrics" && (
+              <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
+            )}
+          </section>
+
+          {split && (
+            <>
+              <div className="pane-divider" aria-hidden="true" />
+              <section className="pane" aria-label={splitTab === "roll" ? "Piano roll" : "Lyrics"}>
+                <div className="pane-head">
+                  <span>{splitTab === "roll" ? "Piano roll" : "Lyrics"}</span>
+                </div>
+                {splitTab === "roll" ? (
+                  <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={SONG.bpm}
+                    onSeekBeat={seekBeat} follow={follow} />
+                ) : (
+                  <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
+                )}
+              </section>
+            </>
+          )}
+        </div>
 
         {/* ---------- dock ---------- */}
         {dockOpen && (
@@ -1016,6 +1158,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
             midiStatus={midiStatus} onConnectMidi={() => { void connectMidi(); }}
             curTones={curTones} curRoot={curRoot} onNote={noteOn}
             stems={stems} onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
+            log={log}
             onClose={() => run("panel.dock")} />
         )}
       </main>
@@ -1027,22 +1170,48 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           keyInfo={keyInfo} closedSecs={closedSecs} toggleSec={toggleSec} run={run} setSimple={setSimple} setSpeed={setSpeed}
           setLoopOn={setLoopOn} shiftLoop={shiftLoop} setRepeats={setRepeats} setRamp={setRamp} setMetro={setMetro}
           setCountOn={setCountPref} setPerRow={setPerRow} setFollow={setFollow} setShowLyrics={setShowLyrics}
-          ui={ui} onUiChange={setUi} onOpenCustomize={() => setCustomOpen(true)} />
+          ui={ui} onUiChange={setUi} onOpenCustomize={() => setCustomOpen(true)}
+          instrument={prefs.instrument} onInstrument={(v) => { const s = { ...loadSettings(), instrument: v }; saveSettings(s); setPrefs(loadSettings()); }}
+          onPreset={applyPreset} onResizeStart={startResize("insp")} />
       )}
 
       {/* ---------- status bar ---------- */}
+      {ui.showStatusBar && (
       <footer className="statusbar">
         <span className={`sb state ${playing ? "live" : ""}`}><i />{playing ? (countIn ? "Count-in" : "Playing") : "Paused"}</span>
         <span className="sb">Bar {curBar + 1}.{beatInBar + 1}</span>
         <span className="sb hide-sm">{semis ? `${origKeyName} → ${newKeyName}` : newKeyName}</span>
         <span className="sb">{effBpm} bpm · {speed}%</span>
         <span className="sb hide-sm">{loop ? `${loopOn ? "Loop" : "Loop off"} ${loop.a + 1}–${loop.b + 1}` : "No loop"}</span>
-        <span className="sb hide-sm">{midiPlayback ? "MIDI playback on" : "MIDI playback off"}</span>
         <span className="sb grow" />
-        <span className="sb hide-md">{analysing ? `${STAGES.find((s) => s.id === analysing)!.label} ${Math.floor(progress[analysing] ?? 0)}%` : "Analysis complete"}</span>
-        <span className="sb hide-sm">{procMode === "gpu" ? "GPU" : "CPU"} · {quality === "best" ? "Best" : "Fast"}</span>
-        <span className="sb fps" title="Live playback frame rate"><i /><span ref={fpsRef}>— fps</span></span>
+        <span className="sb hide-md">{analysing ? `${STAGES.find((s) => s.id === analysing)!.label} ${Math.floor(progress[analysing] ?? 0)}%` : failedStages.length ? `${failedStages.length} stage${failedStages.length > 1 ? "s" : ""} failed` : "Analysis complete"}</span>
       </footer>
+      )}
+
+      {/* ---------- shortcut help ---------- */}
+      {helpOpen && (
+        <div className="scrim help-scrim" onMouseDown={() => setHelpOpen(false)}>
+          <div className="help-sheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="panel-head">
+              <span>Keyboard shortcuts</span>
+              <button type="button" className="icon-btn" onClick={() => setHelpOpen(false)} aria-label="Close"><Icon name="x" size={15} /></button>
+            </div>
+            <div className="help-groups">
+              {Array.from(new Set(commands.map((c) => c.group))).map((g) => (
+                <div className="help-group" key={g}>
+                  <div className="field-label">{g}</div>
+                  {commands.filter((c) => c.group === g).map((c) => (
+                    <div className="help-row" key={c.id}>
+                      <span className="help-label" title={c.description}>{c.label}</span>
+                      <kbd>{keyOf(c.id) || "—"}</kbd>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ---------- command palette ---------- */}
       {paletteOpen && (

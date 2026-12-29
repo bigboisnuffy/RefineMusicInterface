@@ -372,9 +372,6 @@ export default function CustomizeSheet({
                 <Row label="Bottom status bar">
                   <Switch checked={value.showStatusBar} onCheckedChange={(v) => patch("showStatusBar", v)} />
                 </Row>
-                <Row label="Live FPS meter">
-                  <Switch checked={value.showFps} onCheckedChange={(v) => patch("showFps", v)} />
-                </Row>
               </div>
               {importErr && <p className="text-xs text-[#ff453a]">{importErr}</p>}
             </TabsContent>

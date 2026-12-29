@@ -1,3 +1,5 @@
+export type Instrument = "piano" | "guitar" | "bass" | "chords";
+
 export type Settings = {
   mode: "gpu" | "light";
   quality: "fast" | "best";
@@ -6,10 +8,12 @@ export type Settings = {
   midiPlayback: boolean;
   countIn: boolean;
   motion: "full" | "reduced";
+  /** Harmony view: piano note names, guitar diagrams, bass note, or chord names only. */
+  instrument: Instrument;
 };
 
 const KEY = "practice-room-settings";
-const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: false, countIn: true, motion: "full" };
+const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: false, countIn: true, motion: "full", instrument: "guitar" };
 export const SETTINGS_EVENT = "practice-room:settings";
 
 /** Only known keys with valid values survive; corrupted or old storage falls back to defaults. */
@@ -22,6 +26,7 @@ function sanitize(raw: unknown): Settings {
     midiPlayback: o.midiPlayback === true,
     countIn: o.countIn !== false,
     motion: o.motion === "reduced" ? "reduced" : "full",
+    instrument: o.instrument === "piano" || o.instrument === "bass" || o.instrument === "chords" ? o.instrument : "guitar",
   };
 }
 

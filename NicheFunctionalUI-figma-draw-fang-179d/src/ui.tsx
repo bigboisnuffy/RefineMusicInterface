@@ -44,6 +44,7 @@ const PATHS: Record<string, string> = {
   play: "M7 4.5 19 12 7 19.5z",
   pause: "M7 4.5h3.5v15H7zM13.5 4.5H17v15h-3.5z",
   guitar: "M4 4.5v15M8 4.5v15M12 4.5v15M16 4.5v15M20 4.5v15M4 8.5h16M4 11.5h16M4 14.5h16M4 17h16",
+  alert: "M12 3.5 22 20H2zM12 9.5v4.5M12 17.2v.2",
 };
 
 export type IconName = keyof typeof PATHS;
