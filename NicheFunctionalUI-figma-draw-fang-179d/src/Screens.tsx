@@ -11,7 +11,7 @@ const hue = (s: string) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 
 export function Cover({ t, size = 56 }: { t: Track; size?: number }) {
   const h = hue(t.title);
   return (
-    <div className="cover" style={{ width: size, height: size, background: `linear-gradient(145deg, hsl(${h} 80% 62%), hsl(${(h + 70) % 360} 75% 38%))` }}>
+    <div className="cover" style={{ width: size, height: size, background: `hsl(${h} 38% 34%)` }}>
       <svg viewBox="0 0 40 40" width="60%" height="60%" fill="none" stroke="rgba(255,255,255,.85)" strokeWidth="2.4" strokeLinecap="round">
         {[6, 12, 18, 24, 30, 36].map((x, i) => <path key={x} d={`M${x} ${20 - ((h * (i + 3)) % 14 + 3)}v${2 * ((h * (i + 3)) % 14 + 3)}`} />)}
       </svg>

@@ -38,7 +38,7 @@ export default function App() {
   const nav: [Screen, string][] = [["home", "Home"], ["library", "Library"], ["settings", "Settings"]];
   return (
     <div className="stage">
-      <div className="orb o1" /><div className="orb o2" /><div className="orb o3" />
+      
       {open ? (
         <Project title={open.t.title} artist={open.t.artist} start={open.start} onBack={() => { setOpen(null); setScreen("library"); }} />
       ) : (
