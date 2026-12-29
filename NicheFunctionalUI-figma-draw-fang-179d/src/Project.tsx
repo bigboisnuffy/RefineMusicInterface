@@ -570,6 +570,13 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bars.length]);
 
+  // Dragging across the timeline lane creates a loop (bar-snapped).
+  const loopCreate = (a: number, b: number) => {
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    if (hi - lo < 1) { seekBeat((lo + 1) * 4); return; }
+    setLoop({ a: lo, b: hi }); setLoopOn(true); seekBeat(lo * 4);
+  };
+
   const togglePlay = useCallback(() => {
     engine.init();
     live.current.syncGains?.();
@@ -1020,7 +1027,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           loop={loop} loopOn={loopOn} named={named}
           sections={SONG.sections} sectionsReady={sectionsReady}
           chordMarks={chordMarks} follow={follow}
-          onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoadLoop={loadLoop} />
+          onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoopCreate={loopCreate}
+          onLoadLoop={loadLoop} onSectionLoop={setSectionLoop} />
         )}
 
         {/* ---------- centre tabs ---------- */}
