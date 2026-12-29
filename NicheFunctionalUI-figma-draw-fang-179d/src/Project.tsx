@@ -103,7 +103,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // ---- workbench layout & view (narrow windows start with panels tucked away)
   const [leftTab, setLeftTab] = useState<LeftTab | null>(() => (window.innerWidth > 1180 ? "songs" : null));
-  const [dockOpen, setDockOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>("keys");
   const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 1300);
   const [closedSecs, setClosedSecs] = useState<Record<string, boolean>>({});
