@@ -19,3 +19,7 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# Analysis outputs (stems are *.wav-ignored; JSON results are not)
+analysis/test_out/
+*_analysis/

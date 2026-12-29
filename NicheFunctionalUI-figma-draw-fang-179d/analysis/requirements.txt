@@ -1,0 +1,14 @@
+# Practice Room analysis pipeline dependencies.
+# Install into a fresh venv (see README). PyTorch CPU wheels are large;
+# on Windows `pip install torch torchaudio` pulls the default (CUDA-bundled)
+# build — for a smaller CPU-only install use:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+
+psutil
+numpy
+soundfile
+librosa
+demucs          # pulls torch + torchaudio
+beat-this       # Beat This! beat tracker (ISMIR 2024)
+transformers    # needed to load the BTC chord model from Hugging Face
+huggingface_hub
