@@ -99,4 +99,25 @@ export class Engine {
     g.connect(this.master);
     this.tone(g, midi, 0.9, "triangle", 0.35);
   }
+
+  /** Strum a guitar chord voicing (low E → high e fret array, -1 = muted). */
+  strum(frets: number[]) {
+    this.init();
+    const open = [40, 45, 50, 55, 59, 64];
+    const dest = this.buses.guitar ?? this.master;
+    let delay = 0;
+    for (let s = 0; s < 6; s++) {
+      const f = frets[s];
+      if (f === undefined || f < 0) continue;
+      this.tone(dest, open[s] + f, 1.35, "triangle", 0.22, delay);
+      this.tone(dest, open[s] + f, 0.65, "sawtooth", 0.03, delay);
+      delay += 0.026;
+    }
+  }
+
+  dispose() {
+    if (!this.ctx) return;
+    try { void this.ctx.close(); } catch { /* already closed */ }
+    this.ctx = null;
+  }
 }

@@ -19,3 +19,56 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# ---- ML model weights & training artifacts ----
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.safetensors
+*.gguf
+*.tflite
+*.bin
+models/
+model-weights/
+demucs/
+
+# ---- Audio sources & separated stems ----
+# The app ships a synthesized demo; real recordings/stems stay local.
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.oga
+*.m4a
+*.aac
+*.aif
+*.aiff
+*.opus
+audio/
+stems/
+separated/
+
+# ---- Python environments & caches ----
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---- Secrets & credentials ----
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+id_rsa*
+id_ed25519*
+*.secret
+secrets/
+credentials*
