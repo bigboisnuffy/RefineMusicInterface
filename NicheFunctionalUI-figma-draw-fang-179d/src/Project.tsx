@@ -4,6 +4,8 @@ import { applyCustomizationToRoot, loadCustomization, saveCustomization, type Ui
 import type { Track } from "./Screens";
 import { Engine, type StemId } from "./audio";
 import { StretchEngine } from "./stretch";
+import * as Tone from "tone";
+import { ToneTransport } from "./ToneTransport";
 import { SECTION_TONE, SONG, type Bar, type Section } from "./song";
 import {
   chordBass, chordRoot, chordTones, chordToNashville, isValidChord, noteName, pcOf, prefersFlats, simplifyChord, transposeChord,
@@ -13,6 +15,7 @@ import {
   saveBinds, saveMidiBinds, type ControlCommand, type KeyBinds, type MidiBinds,
 } from "./controls";
 import { Icon, Segmented, type IconName } from "./ui";
+import { Switch } from "./components/ui/switch";
 import {
   DEFAULT_LAYOUT, LAYOUT_PRESETS, STEMS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
   ROOT_PC_NAMES, saveCustomPreset,
@@ -130,6 +133,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   if (!stretchRef.current) stretchRef.current = new StretchEngine();
   const stretch = stretchRef.current;
   const [stretchErr, setStretchErr] = useState<string | null>(null);
+
+  // Tone.js transport (shared AudioContext with stretch engine)
+  const toneRef = useRef<ToneTransport | null>(null);
+  if (!toneRef.current) toneRef.current = new ToneTransport();
+  const tone = toneRef.current;
   // "Resume loop" starts on the first bar of the saved loop, not at the top of the song.
   const startBar = start?.loop?.a ?? 0;
 
@@ -170,6 +178,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   const compact = useMediaQuery("(max-width: 1000px)");
   const tight = useMediaQuery("(max-width: 1240px)");
+
+  // New UI state
+  const [songSwitcherOpen, setSongSwitcherOpen] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
 
   // ---- workbench layout & view (persisted; narrow windows start with panels tucked away)
   const [layout, setLayout] = useState<LayoutPref>(() => {
@@ -327,9 +339,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   // Speed/transpose/loop changes retime or re-pitch the stretch nodes live
   // (speed keeps pitch, transpose keeps speed; drums never transpose).
   // syncStretch is a hoisted function declaration defined further down.
-  useEffect(() => { if (playingRef.current) syncStretch(); }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) { syncStretch(); tone.setSpeed(speed); } }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (playingRef.current) syncStretch(); }, [semis]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (playingRef.current) syncStretch(); }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) { syncStretch(); const a = loop?.a ?? 0; const b = loop?.b ?? 0; tone.setLoop(loopOn && !!loop, a * 4, (b + 1) * 4); } }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-init stretch engine when quality setting changes (reloads audio into new nodes)
   useEffect(() => {
@@ -359,7 +371,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (leftTab === "analysis") health().then(setServerOk);
   }, [leftTab]);
 
-  useEffect(() => () => { engine.dispose(); stretch.dispose(); }, [engine, stretch]);
+  useEffect(() => () => { engine.dispose(); stretch.dispose(); tone.dispose(); }, [engine, stretch, tone]);
 
   // Detach MIDI listeners on unmount so a closed project can never trigger the old engine.
   useEffect(() => () => {
@@ -398,11 +410,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       writeJSON(chartKey(`file:${sa.audioName}`), sa.bars);
       seekBeat(0);
     }
+    // Configure Tone.js transport with detected beat times
+    if (sa.beats && sa.beats.length > 1) {
+      tone.setBeatTimes(sa.beats, sa.bpm ?? SONG.bpm);
+    }
     writeJSON(analysisKey, sa.jobId);
     setAudioState("loading");
     try {
       engine.init();
       const ctx = engine.ctx!;
+      // Initialize Tone.js transport with shared AudioContext
+      tone.init(ctx, engine);
       const decode = async (url: string) => {
         const r = await fetch(url);
         if (!r.ok) throw new Error(`${r.status}`);
@@ -809,56 +827,36 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   }, []);
 
   // ---- animation loop: one rAF, DOM writes only, React renders at most once per beat
+  // Position comes from Tone.Transport (audio thread) for sample-accurate timing.
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
-    // Position is integrated from the AudioContext clock, so playback keeps
-    // accurate time even when rAF is throttled or the window is hidden. A
-    // suspended context (autoplay-blocked) has a frozen clock — fall back to
-    // the rAF timestamp so the playhead still moves.
-    const ctxRunning = () => engine.ctx?.state === "running";
-    let last = ctxRunning() ? engine.ctx!.currentTime : performance.now() / 1000;
-    let frames = 0;
     const iv = window.setInterval(pumpScheduler, 300);
-    const frame = (ts: number) => {
+    let frames = 0;
+    const frame = () => {
       const L = live.current;
-      const running = ctxRunning();
-      const now = running ? engine.ctx!.currentTime : ts / 1000;
-      const dt = Math.min(30, Math.max(0, now - last));
-      last = now;
       const bd = 60 / (L.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
       pumpScheduler();
-      // Watchdog (~every 30 frames): keep the beat clock glued to the stretch
-      // nodes' reported position over long sessions.
-      if (running && L.realAudio && ++frames % 30 === 0) checkStretchDrift(now);
+      // Watchdog: keep stretch nodes glued to Tone.Transport
+      if (L.realAudio && ++frames % 30 === 0) {
+        const now = Tone.Transport.seconds;
+        checkStretchDrift(now);
+      }
 
       const c = countRef.current;
       if (c.active) {
-        c.acc += dt;
-        if (c.acc >= bd) {
-          c.acc -= bd;
-          if (c.n < 4) {
-            engine.click(c.n === 0);
-            c.n++;
-            setCountIn(c.n);
-          } else {
-            c.active = false;
-            setCountIn(0);
-            resyncScheduler();
-          }
-        }
+        // Count-in is handled by Tone.Transport callbacks now
         return;
       }
 
-      let p = posRef.current + dt / bd;
+      // Get position from Tone.Transport (in beats)
+      let p = tone.getPositionBeats();
 
       if (L.loopOn && L.loop) {
         const start = L.loop.a * 4, end = (L.loop.b + 1) * 4, len = end - start;
         if (p >= end) {
           p = start + ((p - end) % len);
-          setRepeats((r) => r + 1);
-          if (L.ramp.on) setSpeed((s) => Math.min(L.ramp.max, s + L.ramp.step));
         }
       }
 
@@ -866,6 +864,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         p = 0;
         setPlaying(false);
         stopRealAudio();
+        tone.stop();
         posRef.current = 0;
         shownBeat.current = 0;
         paint(0);
@@ -884,7 +883,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     raf = requestAnimationFrame(frame);
     return () => { cancelAnimationFrame(raf); window.clearInterval(iv); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing]);
+  }, [playing, tone]);
 
   const seek = useCallback((bar: number) => {
     posRef.current = bar * 4;
@@ -893,11 +892,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     paint(bar * 4);
     setPos(bar * 4);
     if (playingRef.current) {
+      tone.seek(bar * 4);
       resyncScheduler();
       syncStretch({ immediate: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine]);
+  }, [engine, tone]);
 
   // Beat-precise seek for the timeline (bar granularity is kept for the chart).
   const seekBeat = useCallback((beat: number) => {
@@ -908,11 +908,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     paint(b);
     setPos(b);
     if (playingRef.current) {
+      tone.seek(b);
       resyncScheduler();
       syncStretch({ immediate: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine]);
+  }, [engine, tone]);
 
   // Dragging a loop handle on the timeline moves that edge (bar-snapped).
   const loopDrag = useCallback((end: "a" | "b", bar: number) => {
@@ -932,25 +933,58 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     setLoop({ a: lo, b: hi }); setLoopOn(true); seekBeat(lo * 4);
   };
 
-  const togglePlay = useCallback(() => {
+  const togglePlay = useCallback(async () => {
     engine.init();
     live.current.syncGains?.();
     if (playingRef.current) {
       countRef.current.active = false;
       setCountIn(0);
       stopRealAudio();
+      tone.stop();
       setPlaying(false);
       return;
     }
     const L = live.current;
-    // Start the accumulator exactly one beat in so the first click is immediate and the next three are one beat apart.
-    const bd = 60 / (L.bpm * (L.speed / 100));
-    countRef.current = { n: 0, acc: bd, active: L.countOn };
-    resetAudioPlan();
-    resyncScheduler();
+    // Configure Tone.js transport
+    tone.setSpeed(L.speed);
+    tone.setMetronome(L.metro);
+    tone.setCountIn(L.countOn);
+    tone.setMidiPlayback(L.midiPlayback);
+    if (L.loopOn && L.loop) {
+      tone.setLoop(true, L.loop.a * 4, (L.loop.b + 1) * 4);
+    } else {
+      tone.setLoop(false, 0, 0);
+    }
+    // Set callbacks for count-in clicks and beat callbacks
+    tone.setCallbacks({
+      onBeat: (beat, time) => {
+        // Beat callback for stretch engine sync
+        syncStretch({ immediate: false });
+      },
+      onCountIn: (count, time) => {
+        if (count < 4) {
+          engine.click(count === 0, time);
+          setCountIn(count + 1);
+        } else {
+          setCountIn(0);
+          resyncScheduler();
+        }
+      },
+      onLoop: () => {
+        setRepeats(r => r + 1);
+        if (L.ramp.on) setSpeed(s => Math.min(L.ramp.max, s + L.ramp.step));
+      },
+      onStop: () => {
+        setPlaying(false);
+        posRef.current = 0;
+        shownBeat.current = 0;
+        paint(0);
+        setPos(0);
+      }
+    });
+    await tone.start(posRef.current / 4);
     setPlaying(true);
-    // Real audio anchors on the first scheduler pump (after count-in, if any).
-  }, [engine]);
+  }, [engine, tone]);
 
   // ---- helpers used by commands
   const barNow = () => Math.floor(posRef.current / 4);
@@ -1169,6 +1203,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const diagramName = instrument === "guitar" && capo > 0 ? transposeChord(curName, -capo, flats) : curName;
   const curRoot = chordRoot(curName);
   const beatInBar = Math.floor(pos % 4);
+  // Next chord for the player panel
+  const nextChordName = (() => {
+    const next = events.find((e) => e.start > pos);
+    return next ? disp(next.name) : null;
+  })();
+  const nextChordDiagramName = nextChordName && instrument !== "chords"
+    ? (instrument === "guitar" && capo > 0 ? transposeChord(nextChordName, -capo, flats) : nextChordName)
+    : null;
   // Sections and lyrics only exist for the bundled demo chart — the real
   // pipeline detects beats, chords, key and stems, not song structure or words.
   const sections: Section[] = analysis ? [] : SONG.sections;
@@ -1234,6 +1276,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     engine.setMixBuffer(null);
     engine.stemBufs = {};
     stopRealAudio();
+    tone.stop();
     void stretch.clearAll();
     setPast([]); setFuture([]);
     setBars(loadChart(cKey, SONG.bars));
@@ -1393,11 +1436,19 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 <div className="now-top"><span>Now playing</span>{capo > 0 && <em>capo {capo} · shape {transposeChord(curName, -capo, false)}</em>}</div>
                 <div className="now-bottom">
                   <div className="now-chord-wrap">
-                    <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
-                    {ui.nashvilleMode !== "off" && (
-                      <span className="now-nashville" aria-label="Nashville number">
-                        {chordToNashville(curName, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor)}
-                      </span>
+                    {ui.nashvilleMode === "on" ? (
+                      <strong key={curName} className="chord now-chord now-nashville-only" aria-label="Nashville number">
+                        {chordToNashville(curName, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor, ui.numberSystem)}
+                      </strong>
+                    ) : (
+                      <>
+                        <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
+                        {ui.nashvilleMode === "both" && (
+                          <span className="now-nashville" aria-label="Nashville number">
+                            {chordToNashville(curName, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor, ui.numberSystem)}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                   <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
@@ -1513,7 +1564,20 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                                 }} />
                             ) : (
                               <>
-                                <span className="chord"><ChordLabel name={name} /></span>
+                                {ui.nashvilleMode === "on" ? (
+                                  <span className="chord now-nashville-only" aria-label="Nashville number">
+                                    {chordToNashville(name, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor, ui.numberSystem)}
+                                  </span>
+                                ) : (
+                                  <>
+                                    <span className="chord"><ChordLabel name={name} /></span>
+                                    {ui.nashvilleMode === "both" && (
+                                      <span className="now-nashville" aria-label="Nashville number">
+                                        {chordToNashville(name, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor, ui.numberSystem)}
+                                      </span>
+                                    )}
+                                  </>
+                                )}
                                 {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
                               </>
                             )}
@@ -1680,6 +1744,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       {/* ---------- chord chart dialog ---------- */}
       {sheetOpen && (
         <ChordChart title={title} entries={chordEntries} capo={capo} instrument={instrument}
+          nashvilleMode={ui.nashvilleMode} nashvilleFromRelativeMajor={ui.nashvilleFromRelativeMajor}
+          numberSystem={ui.numberSystem}
+          songKeyPc={songKeyPc} keyMode={keyMode}
           onStrum={(f) => engine.strum(f)}
           onJumpToBar={(b) => { setSheetOpen(false); seek(b); }}
           onClose={() => setSheetOpen(false)} />

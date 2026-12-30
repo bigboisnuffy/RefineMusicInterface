@@ -5,6 +5,7 @@ export type DensityId = "compact" | "comfortable" | "spacious";
 export type ChordBlockMode = "all" | "active" | "off";
 export type ChordDiagramSize = "sm" | "md" | "lg";
 export type NashvilleMode = "off" | "on" | "both";
+export type NumeralSystem = "arabic" | "roman";
 
 export type StretchQuality = "default" | "cheaper";
 
@@ -31,6 +32,7 @@ export type UiCustomization = {
   chordScale: number;
   nashvilleMode: NashvilleMode;
   nashvilleFromRelativeMajor: boolean;
+  numberSystem: NumeralSystem;
   stretchQuality: StretchQuality;
 };
 
@@ -57,6 +59,7 @@ export const DEFAULT_CUSTOMIZATION: UiCustomization = {
   chordScale: 100,
   nashvilleMode: "both",
   nashvilleFromRelativeMajor: false,
+  numberSystem: "roman",
   stretchQuality: "cheaper",
 };
 
@@ -134,9 +137,9 @@ export const RADIUS_MAP: Record<RadiusId, { sm: string; md: string; lg: string; 
 };
 
 export const DENSITY_MAP: Record<DensityId, { pad: string; gap: string; minH: string; fontMul: number }> = {
-  compact:     { pad: "7px 9px 8px",  gap: "6px",  minH: "88px",  fontMul: 0.9 },
-  comfortable: { pad: "10px 12px 11px", gap: "10px", minH: "116px", fontMul: 1 },
-  spacious:    { pad: "13px 15px 14px", gap: "14px", minH: "142px", fontMul: 1.1 },
+  compact:     { pad: "9px 11px 10px", gap: "9px",  minH: "98px",  fontMul: 0.9 },
+  comfortable: { pad: "13px 15px 14px", gap: "14px", minH: "128px", fontMul: 1 },
+  spacious:    { pad: "16px 18px 17px", gap: "18px", minH: "158px", fontMul: 1.1 },
 };
 
 export const DIAGRAM_SIZE_PX: Record<ChordDiagramSize, number> = {
@@ -179,6 +182,7 @@ export function sanitizeCustomization(raw: unknown): UiCustomization {
     chordScale: clampNum(o.chordScale, 80, 140, d.chordScale),
     nashvilleMode: o.nashvilleMode === "on" || o.nashvilleMode === "both" ? o.nashvilleMode : "off",
     nashvilleFromRelativeMajor: o.nashvilleFromRelativeMajor === true,
+    numberSystem: o.numberSystem === "arabic" ? "arabic" : "roman",
     stretchQuality: o.stretchQuality === "default" ? "default" : "cheaper",
   };
 }

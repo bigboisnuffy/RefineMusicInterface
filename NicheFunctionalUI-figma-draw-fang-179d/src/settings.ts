@@ -10,14 +10,10 @@ export type Settings = {
   motion: "full" | "reduced";
   /** Harmony view: piano note names, guitar diagrams, bass note, or chord names only. */
   instrument: Instrument;
-  /** Nashville number display: "off" | "on" | "both" (show number + chord) */
-  nashvilleMode: "off" | "on" | "both";
-  /** Count from relative major in minor keys (vs. from minor tonic) */
-  nashvilleFromRelativeMajor: boolean;
 };
 
 const KEY = "practice-room-settings";
-const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: true, countIn: true, motion: "full", instrument: "guitar", nashvilleMode: "both", nashvilleFromRelativeMajor: false };
+const DEF: Settings = { mode: "light", quality: "fast", midiAuto: false, midiPlayback: true, countIn: true, motion: "full", instrument: "guitar" };
 export const SETTINGS_EVENT = "practice-room:settings";
 
 /** Only known keys with valid values survive; corrupted or old storage falls back to defaults. */
@@ -31,8 +27,6 @@ function sanitize(raw: unknown): Settings {
     countIn: o.countIn !== false,
     motion: o.motion === "reduced" ? "reduced" : "full",
     instrument: o.instrument === "piano" || o.instrument === "bass" || o.instrument === "ukulele" || o.instrument === "chords" ? o.instrument : "guitar",
-    nashvilleMode: o.nashvilleMode === "on" || o.nashvilleMode === "both" ? o.nashvilleMode : "off",
-    nashvilleFromRelativeMajor: o.nashvilleFromRelativeMajor === true,
   };
 }
 

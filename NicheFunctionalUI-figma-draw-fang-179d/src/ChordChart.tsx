@@ -3,6 +3,7 @@ import { Guitar, Play } from "lucide-react";
 import { InstrumentDiagram } from "./InstrumentDiagram";
 import { fretText, voicingFor } from "./guitar";
 import type { Instrument } from "./settings";
+import { chordToNashville, type NumeralSystem } from "./theory";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
 import { Badge } from "./components/ui/badge";
@@ -29,6 +30,11 @@ export default function ChordChart({
   onStrum,
   onJumpToBar,
   onClose,
+  nashvilleMode = "off",
+  nashvilleFromRelativeMajor = false,
+  numberSystem = "arabic",
+  songKeyPc = 0,
+  keyMode = "major",
 }: {
   title: string;
   entries: ChordEntry[];
@@ -39,6 +45,11 @@ export default function ChordChart({
   onStrum?: (frets: number[]) => void;
   onJumpToBar?: (barIndex: number) => void;
   onClose: () => void;
+  nashvilleMode?: "off" | "on" | "both";
+  nashvilleFromRelativeMajor?: boolean;
+  numberSystem?: NumeralSystem;
+  songKeyPc?: number;
+  keyMode?: "major" | "minor";
 }) {
   const isGuitar = instrument === "guitar";
   const focusRef = useRef<HTMLDivElement | null>(null);
@@ -62,7 +73,7 @@ export default function ChordChart({
                 <DialogTitle>{INSTRUMENT_LABEL[instrument]} chord chart</DialogTitle>
                 {activeShape && (
                   <Badge variant="default" className="font-mono">
-                    Now: {activeShape}
+                    Now: {nashvilleMode === "on" ? chordToNashville(activeShape, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem) : activeShape}
                   </Badge>
                 )}
               </div>
@@ -117,11 +128,30 @@ export default function ChordChart({
                       title={v ? `Click to hear ${shown}` : undefined}
                     >
                       {instrument === "chords" ? (
-                        <span className="my-3 block text-[15px] font-semibold text-[var(--foreground)]">{shown}</span>
+                        nashvilleMode === "on" ? (
+                          <span className="my-3 block text-[15px] font-semibold text-[var(--orange)]">
+                            {chordToNashville(shown, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}
+                          </span>
+                        ) : (
+                          <span className="my-3 block text-[15px] font-semibold text-[var(--foreground)]">{shown}</span>
+                        )
                       ) : (
                         <InstrumentDiagram name={shown} instrument={instrument} active={isActive} className="cc-diagram" />
                       )}
-                      <span className="text-[17px] font-semibold tracking-tight text-[var(--foreground)]">{shown}</span>
+                      {nashvilleMode === "on" ? (
+                        <span className="text-[17px] font-semibold tracking-tight text-[var(--orange)]">
+                          {chordToNashville(shown, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-[17px] font-semibold tracking-tight text-[var(--foreground)]">{shown}</span>
+                          {nashvilleMode === "both" && (
+                            <span className="text-[11px] font-semibold tracking-tight text-[var(--orange)]">
+                              {chordToNashville(shown, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}
+                            </span>
+                          )}
+                        </>
+                      )}
                       {isGuitar && (
                         <code className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
                           {v ? fretText(v) : "No shape"}
@@ -130,7 +160,13 @@ export default function ChordChart({
                     </button>
 
                     {isGuitar && capo > 0 && (
-                      <span className="text-[10px] text-[var(--teal)]">sounds {e.sounding}</span>
+                      <span className="text-[10px] text-[var(--teal)]">
+                        {nashvilleMode === "on" ? (
+                          `sounds {chordToNashville(e.sounding, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}`
+                        ) : (
+                          `sounds {e.sounding}`
+                        )}
+                      </span>
                     )}
 
                     {e.bars.length > 0 && onJumpToBar && (

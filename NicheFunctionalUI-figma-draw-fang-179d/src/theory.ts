@@ -154,12 +154,26 @@ export function simplifyChord(name: string) {
   return rootName + (minor ? "m" : "");
 }
 
+const ROMAN_DEGREE: Record<number, string> = { 1: "I", 2: "II", 3: "III", 4: "IV", 5: "V", 6: "VI", 7: "VII" };
+
+/** "b3" | "5" | "7" → "♭III" | "V" | "VII"; lowercase=true → "iv", "vii" etc. */
+function degreeTokenToRoman(token: string, lowercase = false): string {
+  const m = token.match(/^b?([1-7])/);
+  if (!m) return token;
+  let r = ROMAN_DEGREE[Number(m[1])];
+  if (token.startsWith("b")) r = "♭" + r;
+  return lowercase ? r.toLowerCase() : r;
+}
+
+export type NumeralSystem = "arabic" | "roman";
+
 /** Convert a chord name to its Nashville number in the given key.
     Major key: 1, 2m, 3m, 4, 5, 6m, 7° (and 7b5 for m7b5)
     Minor key (from minor tonic): 1m, 2°, b3, 4m, 5m, b6, b7
     Minor key (from relative major): 6m, 7°, 1, 2m, 3m, 4, 5
-    Preserves qualities (4maj7, 5sus4), accidentals (b7), slash bass (D/F# in G = 5/7). */
-export function chordToNashville(chord: string, keyPc: number, keyMode: "major" | "minor", countFromRelativeMajor = false): string {
+    Preserves qualities (4maj7, 5sus4), accidentals (b7), slash bass (D/F# in G = 5/7).
+    system "roman" renders scale degrees as Roman numerals (I, ii, IV, V7, ♭VI…). */
+export function chordToNashville(chord: string, keyPc: number, keyMode: "major" | "minor", countFromRelativeMajor = false, system: NumeralSystem = "arabic"): string {
   const c = parseChord(chord);
   if (!c) return chord;
   const { root, quality, bass } = c;
@@ -237,7 +251,13 @@ export function chordToNashville(chord: string, keyPc: number, keyMode: "major" 
     if (bassDeg) bassStr = "/" + bassDeg.num;
     else bassStr = "/" + noteName(bass, false);
   }
-  return num + suffix + bassStr;
+  if (system !== "roman") return num + suffix + bassStr;
+  // Roman numerals: case carries the quality — minor/dim/half-dim lowercase,
+  // the "m" suffix is dropped since lowercase already means minor.
+  const lower = suffix === "m" || suffix.startsWith("°") || suffix.startsWith("ø");
+  const rsuffix = suffix === "m" ? "" : suffix;
+  const rb = bassStr.match(/^\/(b?[1-7])$/) ? "/" + degreeTokenToRoman(bassStr.slice(1)) : bassStr;
+  return degreeTokenToRoman(num, lower) + rsuffix + rb;
 }
 
 export const midiFreq = (m: number) => 440 * Math.pow(2, (m - 69) / 12);

@@ -7,7 +7,7 @@ import { Button } from "./components/ui/button";
 import { clamp, type CustomPreset, type PresetName } from "./workbench";
 import type { Instrument } from "./settings";
 import { InstrumentDiagram } from "./InstrumentDiagram";
-import type { ChordBlockMode, ChordDiagramSize, NashvilleMode, StretchQuality, UiCustomization } from "./customize";
+import type { ChordBlockMode, ChordDiagramSize, NashvilleMode, NumeralSystem, StretchQuality, UiCustomization } from "./customize";
 
 export type Ramp = { on: boolean; step: number; max: number };
 
@@ -184,6 +184,16 @@ export default function Inspector(p: Props) {
                   { value: "off", label: "Off" },
                   { value: "both", label: "Chords + #s" },
                   { value: "on", label: "Numbers only" },
+                ]} />
+            </div>
+            <div className="row-between">
+              <label>Numerals</label>
+              <Segmented size="sm" value={p.ui.numberSystem}
+                onChange={(v) => p.onUiChange({ ...p.ui, numberSystem: v as NumeralSystem })}
+                label="Numeral style for scale degrees"
+                options={[
+                  { value: "roman", label: "Roman" },
+                  { value: "arabic", label: "Arabic" },
                 ]} />
             </div>
             <div className="row-between">
