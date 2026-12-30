@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Guitar, Play, Volume2 } from "lucide-react";
+import { Guitar, Play } from "lucide-react";
 import { InstrumentDiagram } from "./InstrumentDiagram";
 import { fretText, voicingFor } from "./guitar";
 import type { Instrument } from "./settings";
@@ -107,17 +107,6 @@ export default function ChordChart({
                         <Badge variant="default" className="px-1.5 py-0 text-[9.5px]">Playing</Badge>
                       ) : (
                         <span>{e.count}×</span>
-                      )}
-                      {v && onStrum && isGuitar && (
-                        <button
-                          type="button"
-                          onClick={() => onStrum(v.frets)}
-                          title={`Strum ${e.shape}`}
-                          aria-label={`Strum ${e.shape}`}
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-[var(--r-sm)] text-[var(--muted-foreground)] transition-colors hover:bg-[var(--surface-4)] hover:text-[var(--foreground)] cursor-pointer"
-                        >
-                          <Volume2 className="h-3.5 w-3.5" />
-                        </button>
                       )}
                     </div>
 

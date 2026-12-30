@@ -1402,7 +1402,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                   </div>
                   <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
                 </div>
-                <div className="now-meta">{keyInfo} · {bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>
               </div>
               {ui.showNowPlayingDiagram && instrument !== "chords" && (
                 <InstrumentDiagram name={diagramName} instrument={instrument} className="now-cd" active />
@@ -1458,10 +1457,16 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 options={[{ value: "roll", label: "Piano roll" }, { value: "lyrics", label: "Lyrics" }]} />
             </div>
           )}
-          <button type="button" className={`ct-split ${split ? "on" : ""}`} onClick={() => setL((l) => ({ split: !l.split }))}
-            aria-pressed={split} title="Split the centre into two panes">
-            <Icon name="copy" size={13} /><span>Split</span>
-          </button>
+          <div className="ct-actions">
+            <button type="button" className="ct-chart" onClick={() => run("chord.chart")}
+              title={`Chord chart · ${keyOf("chord.chart")}`} aria-label="Open chord chart" data-command="chord.chart">
+              <Icon name="guitar" size={13} /><span>Chord chart</span>
+            </button>
+            <button type="button" className={`ct-split ${split ? "on" : ""}`} onClick={() => setL((l) => ({ split: !l.split }))}
+              aria-pressed={split} title="Split the centre into two panes">
+              <Icon name="copy" size={13} /><span>Split</span>
+            </button>
+          </div>
         </div>
 
         <div className={`centre-body ${split ? "split" : ""}`}>
@@ -1531,11 +1536,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               })}
             </div>
           ))}
-          <div className="chart-foot">
-            <button type="button" className="btn btn-sm chart-chart-btn" onClick={() => run("chord.chart")} title={`Guitar chord chart${keyOf("chord.chart") ? ` · ${keyOf("chord.chart")}` : ""}`} data-command="chord.chart">
-              <Icon name="guitar" size={14} /><span>Chord chart</span>{keyOf("chord.chart") && <kbd>{keyOf("chord.chart")}</kbd>}
-            </button>
-          </div>
         </div>
             )}
             {centreTab === "roll" && (

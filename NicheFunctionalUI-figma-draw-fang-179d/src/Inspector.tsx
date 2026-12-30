@@ -120,31 +120,6 @@ export default function Inspector(p: Props) {
               <label>Transport diagram</label>
               <Switch checked={p.ui.showNowPlayingDiagram} onCheckedChange={(v) => p.onUiChange({ ...p.ui, showNowPlayingDiagram: v })} aria-label="Now playing diagram" />
             </div>
-            <div className="row-between">
-              <label>Nashville numbers</label>
-              <Segmented size="sm" value={p.ui.nashvilleMode}
-                onChange={(v) => p.onUiChange({ ...p.ui, nashvilleMode: v as NashvilleMode })}
-                label="Show Nashville numbers on transport and chart"
-                options={[
-                  { value: "off", label: "Off" },
-                  { value: "both", label: "Chords + #s" },
-                  { value: "on", label: "Numbers only" },
-                ]} />
-            </div>
-            <div className="row-between">
-              <label>Minor keys from relative major</label>
-              <Switch checked={p.ui.nashvilleFromRelativeMajor} onCheckedChange={(v) => p.onUiChange({ ...p.ui, nashvilleFromRelativeMajor: v })} aria-label="Count from relative major in minor keys" />
-            </div>
-            <div className="row-between">
-              <label>Stretch quality</label>
-              <Segmented size="sm" value={p.ui.stretchQuality}
-                onChange={(v) => p.onUiChange({ ...p.ui, stretchQuality: v as StretchQuality })}
-                label="Time-stretch engine quality (requires reloading audio)"
-                options={[
-                  { value: "cheaper", label: "Fast" },
-                  { value: "default", label: "High" },
-                ]} />
-            </div>
             <div className="flex gap-1.5">
               <Button variant="soft" size="sm" className="flex-1" onClick={() => p.run("chord.chart")}>
                 <Icon name="guitar" size={14} />Chord chart
@@ -194,6 +169,26 @@ export default function Inspector(p: Props) {
             <div className="row-between">
               <span className="row-label">Simplified chords</span>
               <Switch checked={p.simple} onCheckedChange={p.setSimple} aria-label="Simplified chords" />
+            </div>
+          </>
+        ))}
+
+        {sec("pitchref", "Pitch reference", p.ui.nashvilleMode === "off" ? "Off" : p.ui.nashvilleMode === "both" ? "Chords + #s" : "Numbers", (
+          <>
+            <div className="row-between">
+              <label>Nashville numbers</label>
+              <Segmented size="sm" value={p.ui.nashvilleMode}
+                onChange={(v) => p.onUiChange({ ...p.ui, nashvilleMode: v as NashvilleMode })}
+                label="Show Nashville numbers on transport and chart"
+                options={[
+                  { value: "off", label: "Off" },
+                  { value: "both", label: "Chords + #s" },
+                  { value: "on", label: "Numbers only" },
+                ]} />
+            </div>
+            <div className="row-between">
+              <label>Minor keys from relative major</label>
+              <Switch checked={p.ui.nashvilleFromRelativeMajor} onCheckedChange={(v) => p.onUiChange({ ...p.ui, nashvilleFromRelativeMajor: v })} aria-label="Count from relative major in minor keys" />
             </div>
           </>
         ))}
@@ -272,6 +267,19 @@ export default function Inspector(p: Props) {
             <div className="row-between"><label>Metronome</label><Switch checked={p.metro} onCheckedChange={p.setMetro} aria-label="Metronome" /></div>
             <div className="row-between"><label>Count-in</label><Switch checked={p.countOn} onCheckedChange={p.setCountOn} aria-label="Count-in" /></div>
           </>
+        ))}
+
+        {sec("engine", "Audio engine", p.ui.stretchQuality === "cheaper" ? "Fast" : "High", (
+          <div className="row-between">
+            <label>Stretch quality</label>
+            <Segmented size="sm" value={p.ui.stretchQuality}
+              onChange={(v) => p.onUiChange({ ...p.ui, stretchQuality: v as StretchQuality })}
+              label="Time-stretch engine quality (requires reloading audio)"
+              options={[
+                { value: "cheaper", label: "Fast" },
+                { value: "default", label: "High" },
+              ]} />
+          </div>
         ))}
 
         {sec("view", "View", `${p.perRow} per row`, (
