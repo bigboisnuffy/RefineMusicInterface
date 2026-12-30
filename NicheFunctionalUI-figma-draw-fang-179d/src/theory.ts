@@ -154,5 +154,91 @@ export function simplifyChord(name: string) {
   return rootName + (minor ? "m" : "");
 }
 
+/** Convert a chord name to its Nashville number in the given key.
+    Major key: 1, 2m, 3m, 4, 5, 6m, 7° (and 7b5 for m7b5)
+    Minor key (from minor tonic): 1m, 2°, b3, 4m, 5m, b6, b7
+    Minor key (from relative major): 6m, 7°, 1, 2m, 3m, 4, 5
+    Preserves qualities (4maj7, 5sus4), accidentals (b7), slash bass (D/F# in G = 5/7). */
+export function chordToNashville(chord: string, keyPc: number, keyMode: "major" | "minor", countFromRelativeMajor = false): string {
+  const c = parseChord(chord);
+  if (!c) return chord;
+  const { root, quality, bass } = c;
+  const isMinorKey = keyMode === "minor";
+  let tonicPc = keyPc;
+  let degrees: { pc: number; num: string; alt: string }[];
+  if (isMinorKey && !countFromRelativeMajor) {
+    // Minor tonic degrees (Nashville from i)
+    degrees = [
+      { pc: tonicPc, num: "1", alt: "1m" },
+      { pc: (tonicPc + 2) % 12, num: "2", alt: "2°" },
+      { pc: (tonicPc + 3) % 12, num: "b3", alt: "b3" },
+      { pc: (tonicPc + 5) % 12, num: "4", alt: "4m" },
+      { pc: (tonicPc + 7) % 12, num: "5", alt: "5m" },
+      { pc: (tonicPc + 8) % 12, num: "b6", alt: "b6" },
+      { pc: (tonicPc + 10) % 12, num: "b7", alt: "b7" },
+    ];
+  } else if (isMinorKey && countFromRelativeMajor) {
+    // Relative major degrees (vi = 6m)
+    const relMajPc = (tonicPc + 3) % 12;
+    degrees = [
+      { pc: relMajPc, num: "1", alt: "6m" },
+      { pc: (relMajPc + 2) % 12, num: "2", alt: "7°" },
+      { pc: (relMajPc + 4) % 12, num: "3", alt: "1" },
+      { pc: (relMajPc + 5) % 12, num: "4", alt: "2m" },
+      { pc: (relMajPc + 7) % 12, num: "5", alt: "3m" },
+      { pc: (relMajPc + 9) % 12, num: "6", alt: "4" },
+      { pc: (relMajPc + 11) % 12, num: "7", alt: "5" },
+    ];
+    tonicPc = relMajPc;
+  } else {
+    // Major key degrees
+    degrees = [
+      { pc: tonicPc, num: "1", alt: "1" },
+      { pc: (tonicPc + 2) % 12, num: "2", alt: "2m" },
+      { pc: (tonicPc + 4) % 12, num: "3", alt: "3m" },
+      { pc: (tonicPc + 5) % 12, num: "4", alt: "4" },
+      { pc: (tonicPc + 7) % 12, num: "5", alt: "5" },
+      { pc: (tonicPc + 9) % 12, num: "6", alt: "6m" },
+      { pc: (tonicPc + 11) % 12, num: "7", alt: "7°" },
+    ];
+  }
+  const deg = degrees.find((d) => d.pc === root);
+  if (!deg) return chord; // root not diatonic — return as-is
+  let num = deg.num;
+  // Quality mapping: preserve extensions/alterations but use Nashville base
+  let q = quality;
+  const isMinor = (q.startsWith("m") && !q.startsWith("maj")) || q.startsWith("min") || q.startsWith("-");
+  const isDim = q === "dim" || q === "°" || q === "dim7";
+  const isM7b5 = q === "m7b5" || q === "min7b5" || q === "ø" || q === "ø7";
+  const isAug = q === "aug" || q === "+";
+  const isSus = q === "sus" || q === "sus4" || q === "sus2";
+  // If the chord quality matches the expected diatonic quality, show just the number
+  const expectedMinor = deg.alt.endsWith("m") || deg.alt.endsWith("°");
+  if (expectedMinor && (isMinor || isM7b5)) num = deg.alt.replace(/m$/, "");
+  else if (!expectedMinor && !isMinor && !isDim && !isM7b5 && !isAug && !isSus) num = deg.alt;
+  else num = deg.num; // show bare number + quality
+  // Add quality suffix (omit plain major, minor uses 'm')
+  let suffix = "";
+  if (isMinor && !isM7b5) suffix = "m";
+  else if (isM7b5) suffix = "ø7";
+  else if (isDim) suffix = "°7";
+  else if (isAug) suffix = "+";
+  else if (isSus) suffix = q === "sus2" ? "sus2" : "sus4";
+  else if (q === "maj7" || q === "M7" || q === "Δ" || q === "Δ7") suffix = "maj7";
+  else if (q === "7" || q === "dom7") suffix = "7";
+  else if (q === "6") suffix = "6";
+  else if (q === "9") suffix = "9";
+  else if (q === "13") suffix = "13";
+  else if (q) suffix = q; // fallback for other qualities
+  // Slash bass
+  let bassStr = "";
+  if (bass !== null && bass !== root) {
+    const bassDeg = degrees.find((d) => d.pc === bass);
+    if (bassDeg) bassStr = "/" + bassDeg.num;
+    else bassStr = "/" + noteName(bass, false);
+  }
+  return num + suffix + bassStr;
+}
+
 export const midiFreq = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
 export const midiName = (m: number) => SHARP[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);

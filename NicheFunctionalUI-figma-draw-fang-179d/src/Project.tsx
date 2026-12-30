@@ -6,7 +6,7 @@ import { Engine, type StemId } from "./audio";
 import { StretchEngine } from "./stretch";
 import { SECTION_TONE, SONG, type Bar, type Section } from "./song";
 import {
-  chordBass, chordRoot, chordTones, isValidChord, noteName, pcOf, prefersFlats, simplifyChord, transposeChord,
+  chordBass, chordRoot, chordTones, chordToNashville, isValidChord, noteName, pcOf, prefersFlats, simplifyChord, transposeChord,
 } from "./theory";
 import {
   DEFAULT_BINDS, buildControlManifest, comboOf, downloadText, loadBinds, loadMidiBinds, prettyCombo,
@@ -1369,7 +1369,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               <div className="now-card-main">
                 <div className="now-top"><span>Now playing</span>{capo > 0 && <em>capo {capo} · shape {transposeChord(curName, -capo, false)}</em>}</div>
                 <div className="now-bottom">
-                  <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
+                  <div className="now-chord-wrap">
+                    <strong key={curName} className="chord now-chord"><ChordLabel name={curName} /></strong>
+                    {ui.nashvilleMode !== "off" && (
+                      <span className="now-nashville" aria-label="Nashville number">
+                        {chordToNashville(curName, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor)}
+                      </span>
+                    )}
+                  </div>
                   <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
                 </div>
                 <div className="now-meta">{keyInfo} · {bpm} bpm{speed !== 100 ? ` · ${effBpm} eff` : ""}</div>

@@ -4,6 +4,7 @@ export type RadiusId = "sharp" | "balanced" | "soft" | "pill";
 export type DensityId = "compact" | "comfortable" | "spacious";
 export type ChordBlockMode = "all" | "active" | "off";
 export type ChordDiagramSize = "sm" | "md" | "lg";
+export type NashvilleMode = "off" | "on" | "both";
 
 export type UiCustomization = {
   theme: ThemeId;
@@ -26,6 +27,8 @@ export type UiCustomization = {
   inspectorWidth: number;
   dockHeight: number;
   chordScale: number;
+  nashvilleMode: NashvilleMode;
+  nashvilleFromRelativeMajor: boolean;
 };
 
 export const DEFAULT_CUSTOMIZATION: UiCustomization = {
@@ -49,6 +52,8 @@ export const DEFAULT_CUSTOMIZATION: UiCustomization = {
   inspectorWidth: 312,
   dockHeight: 164,
   chordScale: 100,
+  nashvilleMode: "both",
+  nashvilleFromRelativeMajor: false,
 };
 
 export const ACCENT_PRESETS: Record<AccentId, { label: string; main: string; hi: string; soft: string; fg: string }> = {
@@ -168,6 +173,8 @@ export function sanitizeCustomization(raw: unknown): UiCustomization {
     inspectorWidth: clampNum(o.inspectorWidth, 260, 460, d.inspectorWidth),
     dockHeight: clampNum(o.dockHeight, 120, 260, d.dockHeight),
     chordScale: clampNum(o.chordScale, 80, 140, d.chordScale),
+    nashvilleMode: o.nashvilleMode === "on" || o.nashvilleMode === "both" ? o.nashvilleMode : "off",
+    nashvilleFromRelativeMajor: o.nashvilleFromRelativeMajor === true,
   };
 }
 
