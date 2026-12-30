@@ -7,7 +7,7 @@ import { Button } from "./components/ui/button";
 import { clamp, type CustomPreset, type PresetName } from "./workbench";
 import type { Instrument } from "./settings";
 import { InstrumentDiagram } from "./InstrumentDiagram";
-import type { ChordBlockMode, ChordDiagramSize, NashvilleMode, UiCustomization } from "./customize";
+import type { ChordBlockMode, ChordDiagramSize, NashvilleMode, StretchQuality, UiCustomization } from "./customize";
 
 export type Ramp = { on: boolean; step: number; max: number };
 
@@ -134,6 +134,16 @@ export default function Inspector(p: Props) {
             <div className="row-between">
               <label>Minor keys from relative major</label>
               <Switch checked={p.ui.nashvilleFromRelativeMajor} onCheckedChange={(v) => p.onUiChange({ ...p.ui, nashvilleFromRelativeMajor: v })} aria-label="Count from relative major in minor keys" />
+            </div>
+            <div className="row-between">
+              <label>Stretch quality</label>
+              <Segmented size="sm" value={p.ui.stretchQuality}
+                onChange={(v) => p.onUiChange({ ...p.ui, stretchQuality: v as StretchQuality })}
+                label="Time-stretch engine quality (requires reloading audio)"
+                options={[
+                  { value: "cheaper", label: "Fast" },
+                  { value: "default", label: "High" },
+                ]} />
             </div>
             <div className="flex gap-1.5">
               <Button variant="soft" size="sm" className="flex-1" onClick={() => p.run("chord.chart")}>

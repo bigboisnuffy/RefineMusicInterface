@@ -6,6 +6,8 @@ export type ChordBlockMode = "all" | "active" | "off";
 export type ChordDiagramSize = "sm" | "md" | "lg";
 export type NashvilleMode = "off" | "on" | "both";
 
+export type StretchQuality = "default" | "cheaper";
+
 export type UiCustomization = {
   theme: ThemeId;
   accent: AccentId;
@@ -29,6 +31,7 @@ export type UiCustomization = {
   chordScale: number;
   nashvilleMode: NashvilleMode;
   nashvilleFromRelativeMajor: boolean;
+  stretchQuality: StretchQuality;
 };
 
 export const DEFAULT_CUSTOMIZATION: UiCustomization = {
@@ -54,6 +57,7 @@ export const DEFAULT_CUSTOMIZATION: UiCustomization = {
   chordScale: 100,
   nashvilleMode: "both",
   nashvilleFromRelativeMajor: false,
+  stretchQuality: "cheaper",
 };
 
 export const ACCENT_PRESETS: Record<AccentId, { label: string; main: string; hi: string; soft: string; fg: string }> = {
@@ -175,6 +179,7 @@ export function sanitizeCustomization(raw: unknown): UiCustomization {
     chordScale: clampNum(o.chordScale, 80, 140, d.chordScale),
     nashvilleMode: o.nashvilleMode === "on" || o.nashvilleMode === "both" ? o.nashvilleMode : "off",
     nashvilleFromRelativeMajor: o.nashvilleFromRelativeMajor === true,
+    stretchQuality: o.stretchQuality === "default" ? "default" : "cheaper",
   };
 }
 

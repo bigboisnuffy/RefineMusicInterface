@@ -331,6 +331,29 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   useEffect(() => { if (playingRef.current) syncStretch(); }, [semis]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (playingRef.current) syncStretch(); }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Re-init stretch engine when quality setting changes (reloads audio into new nodes)
+  useEffect(() => {
+    if (!engine.ctx || stretch.status !== "ready" || !stretch.hasAudio()) return;
+    const ctx = engine.ctx;
+    const wasPlaying = playingRef.current;
+    if (wasPlaying) { stopRealAudio(); setPlaying(false); }
+    stretch.init(ctx, { quality: ui.stretchQuality, blockMs: 60, splitComputation: true }).then(() => {
+      if (stretch.status === "ready") {
+        // Reload buffers into new nodes
+        const mix = engine.mixBuf;
+        if (engine.hasStemBuffers() && mix) {
+          for (const id of Object.keys(engine.stemBufs) as StemId[]) {
+            stretch.setBuffer(id, engine.stemBufs[id]!, engine.buses[id]);
+          }
+        } else if (mix) {
+          stretch.setBuffer("mix", mix, engine.master);
+        }
+        stretch.setUpdateInterval(0.1);
+        if (wasPlaying) { setPlaying(true); }
+      }
+    });
+  }, [ui.stretchQuality]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Re-check the analysis server whenever its panel is opened.
   useEffect(() => {
     if (leftTab === "analysis") health().then(setServerOk);
@@ -397,7 +420,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       // is shown — never a silent speed=pitch change.
       try {
         await stretch.clearAll();
-        await stretch.init(ctx);
+        await stretch.init(ctx, { quality: ui.stretchQuality, blockMs: 60, splitComputation: true });
         if (stretch.status !== "ready") throw new Error(stretch.error ?? "unknown error");
         if (engine.hasStemBuffers()) {
           for (const id of Object.keys(engine.stemBufs) as StemId[]) {

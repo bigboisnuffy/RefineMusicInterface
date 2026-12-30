@@ -22,7 +22,7 @@ export class StretchEngine {
 
   /** Create the shared worklet module + register this context. Resolves when
       usable, or sets status="error" (never throws — callers check status). */
-  init(ctx: AudioContext): Promise<void> {
+  init(ctx: AudioContext, opts?: { quality?: "default" | "cheaper"; blockMs?: number; splitComputation?: boolean }): Promise<void> {
     if (this.ctx === ctx && (this.status === "ready" || this.modulePromise)) {
       return this.modulePromise ?? Promise.resolve();
     }
@@ -31,7 +31,20 @@ export class StretchEngine {
     this.error = null;
     this.modulePromise = (async () => {
       try {
-        const probe = await SignalsmithStretch(ctx);
+        // Use "cheaper" preset for ~3x faster processing with minimal quality loss
+        const preset = opts?.quality ?? "cheaper";
+        const probe = await SignalsmithStretch(ctx, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        // Configure for real-time performance: smaller blocks, split computation
+        await probe.configure({
+          preset,
+          blockMs: opts?.blockMs ?? 60,
+          intervalMs: (opts?.blockMs ?? 60) / 4,
+          splitComputation: opts?.splitComputation ?? true,
+        });
         this.latencySec = (await probe.latency()) || 0;
         await probe.stop();
         probe.disconnect();
