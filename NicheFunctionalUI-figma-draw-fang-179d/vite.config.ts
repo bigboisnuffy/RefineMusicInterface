@@ -8,4 +8,7 @@ export default defineConfig({
     allowedHosts: true,
     proxy: { "/api": "http://127.0.0.1:8765" },
   },
+  optimizeDeps: {
+    exclude: ["signalsmith-stretch"],
+  },
 });

@@ -3,6 +3,7 @@ import { loadSettings, prefersReducedMotion, saveSettings } from "./settings";
 import { applyCustomizationToRoot, loadCustomization, saveCustomization, type UiCustomization } from "./customize";
 import type { Track } from "./Screens";
 import { Engine, type StemId } from "./audio";
+import { StretchEngine } from "./stretch";
 import { SECTION_TONE, SONG, type Bar, type Section } from "./song";
 import {
   chordBass, chordRoot, chordTones, isValidChord, noteName, pcOf, prefersFlats, simplifyChord, transposeChord,
@@ -123,6 +124,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const engineRef = useRef<Engine | null>(null);
   if (!engineRef.current) engineRef.current = new Engine();
   const engine = engineRef.current;
+  // Real-audio playback goes through Signalsmith Stretch nodes: speed keeps pitch,
+  // transpose re-pitches without changing speed, drums never transpose.
+  const stretchRef = useRef<StretchEngine | null>(null);
+  if (!stretchRef.current) stretchRef.current = new StretchEngine();
+  const stretch = stretchRef.current;
+  const [stretchErr, setStretchErr] = useState<string | null>(null);
   // "Resume loop" starts on the first bar of the saved loop, not at the top of the song.
   const startBar = start?.loop?.a ?? 0;
 
@@ -317,15 +324,19 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     (Object.keys(stems) as StemId[]).forEach((id) => engine.setStem(id, gainOf(id)));
   }, [stems, anySolo, engine]);
 
-  // Practice speed applies to any decoded audio already playing.
-  useEffect(() => { engine.setBufferRate(speed / 100); }, [speed, engine]);
+  // Speed/transpose/loop changes retime or re-pitch the stretch nodes live
+  // (speed keeps pitch, transpose keeps speed; drums never transpose).
+  // syncStretch is a hoisted function declaration defined further down.
+  useEffect(() => { if (playingRef.current) syncStretch(); }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) syncStretch(); }, [semis]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) syncStretch(); }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-check the analysis server whenever its panel is opened.
   useEffect(() => {
     if (leftTab === "analysis") health().then(setServerOk);
   }, [leftTab]);
 
-  useEffect(() => () => engine.dispose(), [engine]);
+  useEffect(() => () => { engine.dispose(); stretch.dispose(); }, [engine, stretch]);
 
   // Detach MIDI listeners on unmount so a closed project can never trigger the old engine.
   useEffect(() => () => {
@@ -353,12 +364,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     }
   };
 
-  // Decode the source mix + stems into the engine and activate the results.
+  // Decode the source mix + stems, load them into the stretch engine, and activate the results.
   const applyAnalysis = useCallback(async (sa: SongAnalysis) => {
     setAnalysis(sa);
     setKeyMode(sa.key?.mode === "minor" ? "minor" : "major");
-    engine.stopBuffers();
-    audioPlanRef.current = { anchored: false, finished: false, plan: null };
+    stopRealAudio();
+    setStretchErr(null);
     if (sa.bars && sa.bars.length) {
       setPast([]); setFuture([]); setBars(sa.bars);
       writeJSON(chartKey(`file:${sa.audioName}`), sa.bars);
@@ -381,24 +392,45 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       for (const [id, url] of Object.entries(sa.stemUrls)) {
         try { engine.setStemBuffer(id as StemId, await decode(url)); } catch { /* skip undecodable stem */ }
       }
-      setAudioState("ready");
-      const t = (Date.now() - t0Ref.current) / 1000;
-      setLog((l) => [...l.slice(-199), { t, msg: `Audio loaded — ${sa.audioName}${sa.hasStems ? " (stems ready)" : " (mix only)"}`, kind: "ok" }]);
+      // Load the mix (or each stem) into its stretch node. If the stretch
+      // engine fails here, real-audio playback is disabled and a visible error
+      // is shown — never a silent speed=pitch change.
+      try {
+        await stretch.clearAll();
+        await stretch.init(ctx);
+        if (stretch.status !== "ready") throw new Error(stretch.error ?? "unknown error");
+        if (engine.hasStemBuffers()) {
+          for (const id of Object.keys(engine.stemBufs) as StemId[]) {
+            await stretch.setBuffer(id, engine.stemBufs[id]!, engine.buses[id]);
+          }
+        } else {
+          await stretch.setBuffer("mix", mix, engine.master);
+        }
+        await stretch.setUpdateInterval(0.1);
+        setAudioState("ready");
+        const t = (Date.now() - t0Ref.current) / 1000;
+        setLog((l) => [...l.slice(-199), { t, msg: `Audio loaded — ${sa.audioName}${sa.hasStems ? " (stems ready)" : " (mix only)"} · time-stretch active`, kind: "ok" }]);
+      } catch (e) {
+        setAudioState("error");
+        setStretchErr(e instanceof Error ? e.message : String(e));
+        const t = (Date.now() - t0Ref.current) / 1000;
+        setLog((l) => [...l.slice(-199), { t, msg: `Time-stretch engine failed to load — real-audio playback disabled (${e instanceof Error ? e.message : e}). Chords, key and tempo still work; the synth backing plays instead.`, kind: "err" }]);
+      }
     } catch {
       setAudioState("error");
       const t = (Date.now() - t0Ref.current) / 1000;
       setLog((l) => [...l.slice(-199), { t, msg: "Audio decode failed — analysis results are loaded but playback uses the synth backing.", kind: "err" }]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, analysisKey]);
+  }, [engine, stretch, analysisKey]);
 
   const onStartJob = useCallback(async (file: File, steps: RealStepId[]) => {
     setAnalysis(null);
     setWave(null);
     engine.setMixBuffer(null);
     engine.stemBufs = {};
-    engine.stopBuffers();
-    audioPlanRef.current = { anchored: false, finished: false, plan: null };
+    stopRealAudio();
+    void stretch.clearAll();
     setAudioState("none");
     setJob(null);
     try {
@@ -560,14 +592,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     schedRef.current = { nextBeat: bi, nextT: ctx.currentTime + Math.max(0, bi - p) * beatSeconds() };
   };
 
-  /* ---- decoded audio playback ----
-     Real stems (or the mix) are scheduled on the audio clock in "passes" that
-     mirror the transport: a pass runs from the current beat to the loop end (or
-     song end), then the next pass is queued just ahead — the same lookahead
-     pattern as the synth scheduler, so it survives hidden windows. */
-  type AudioPass = { time: number; off: number; dur: number; endBeat: number };
-  const audioPlanRef = useRef<{ anchored: boolean; finished: boolean; plan: AudioPass | null }>({ anchored: false, finished: false, plan: null });
-  const resetAudioPlan = () => { audioPlanRef.current = { anchored: false, finished: false, plan: null }; };
+  /* ---- decoded audio playback (Signalsmith Stretch) ----
+     One persistent stretch node per stem (or the mix) holds the decoded audio.
+     Transport state is pushed to the nodes as schedule entries: the node
+     compensates its own latency, so `output` times are plain AudioContext
+     times. The beat clock stays the master for the playhead/metronome; a
+     watchdog re-anchors it to the node's reported inputTime if the two ever
+     drift apart. Speed keeps pitch; transpose keeps speed; drums never
+     transpose (their node always gets semitones 0). */
+  const audioPlanRef = useRef<{ anchored: boolean }>({ anchored: false });
+  const resetAudioPlan = () => { audioPlanRef.current.anchored = false; };
+  const stretchAnchor = useRef<{ input: number; output: number; rate: number; loopStart: number; loopEnd: number; cal?: number; pending?: number } | null>(null);
 
   // Song seconds at a (fractional) beat index, interpolating detected beat times.
   const secAtBeat = (b: number): number => {
@@ -579,67 +614,81 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     return a + (c - a) * f;
   };
 
-  const startAudioPass = (off: number, dur: number, when: number) => {
-    const rate = live.current.speed / 100;
-    if (engine.hasStemBuffers()) {
-      (["drums", "bass", "other", "vocals"] as StemId[]).forEach((id) => {
-        const buf = engine.stemBufs[id];
-        if (buf) engine.startBuffer(buf, when, off, dur, engine.buses[id], rate);
-      });
-    } else if (engine.mixBuf) {
-      engine.startBuffer(engine.mixBuf, when, off, dur, engine.master, rate);
+  /** (Re)schedule every loaded stretch voice from the current transport state.
+      Returns true if a schedule was actually issued. */
+  function syncStretch(opts?: { immediate?: boolean }): boolean {
+    const ctx = engine.ctx;
+    const L = live.current;
+    if (!ctx || !playingRef.current || countRef.current.active || !L.realAudio) return false;
+    if (stretch.status !== "ready" || !stretch.hasAudio()) return false;
+    const rate = L.speed / 100;
+    const loop = L.loopOn && L.loop ? L.loop : null;
+    const lead = opts?.immediate ? 0 : Math.min(0.05, stretch.latencySec || 0);
+    let input = secAtBeat(posRef.current);
+    let ls = 0, le = 0;
+    if (loop) {
+      ls = secAtBeat(loop.a * 4);
+      le = secAtBeat((loop.b + 1) * 4);
+      const len = Math.max(0.01, le - ls);
+      // Wrap into the loop region the same way the beat clock does.
+      if (input >= le) input = ls + ((input - ls) % len);
     }
-  };
+    void stretch.scheduleAll({
+      active: true,
+      output: ctx.currentTime + lead,
+      input,
+      rate,
+      semitones: L.semis,
+      loopStart: ls,
+      loopEnd: le,
+    });
+    stretchAnchor.current = { input, output: ctx.currentTime + lead, rate, loopStart: ls, loopEnd: le };
+    return true;
+  }
 
-  const ensureAudio = () => {
+  /** Silence real audio and drop the anchor (pause, stop, song switch). */
+  function stopRealAudio() {
+    const ctx = engine.ctx;
+    resetAudioPlan();
+    stretchAnchor.current = null;
+    if (ctx && stretch.status === "ready") void stretch.stopAll(ctx.currentTime);
+  }
+
+  /** Anchor real-audio playback once playback (and any count-in) is under way. */
+  function ensureAudio() {
     const ctx = engine.ctx;
     if (!ctx || !playingRef.current || countRef.current.active || !live.current.realAudio) return;
-    const st = audioPlanRef.current;
-    if (st.finished) return;
-    const horizon = ctx.currentTime + LOOKAHEAD_S;
-    const L = live.current;
-    if (!st.anchored) {
-      st.anchored = true;
-      const endB = L.loopOn && L.loop ? (L.loop.b + 1) * 4 : L.total;
-      const sb = clamp(Math.ceil(posRef.current - 1e-6), 0, Math.max(0, endB - 0.001));
-      if (sb < endB - 0.001) {
-        st.plan = {
-          time: ctx.currentTime + (sb - posRef.current) * beatSeconds(),
-          off: secAtBeat(sb),
-          dur: Math.max(0.05, secAtBeat(endB) - secAtBeat(sb)),
-          endBeat: endB,
-        };
-      } else st.finished = true;
-    }
-    let plan = st.plan;
-    let guard = 0;
-    while (plan && plan.time < horizon && guard++ < 32) {
-      startAudioPass(plan.off, plan.dur, plan.time);
-      const L2 = live.current;
-      if (L2.loopOn && L2.loop) {
-        const a = L2.loop.a * 4, b = (L2.loop.b + 1) * 4;
-        plan = {
-          time: ctx.currentTime + Math.max(0, b - posRef.current) * beatSeconds(),
-          off: secAtBeat(a),
-          dur: Math.max(0.05, secAtBeat(b) - secAtBeat(a)),
-          endBeat: b,
-        };
-      } else if (plan.endBeat < L2.total - 0.001 && posRef.current < L2.total - 0.001) {
-        // Loop was switched off mid-pass: continue linearly to the song end.
-        const sb = clamp(Math.ceil(posRef.current - 1e-6), 0, L2.total - 0.001);
-        plan = {
-          time: ctx.currentTime + Math.max(0, sb - posRef.current) * beatSeconds(),
-          off: secAtBeat(sb),
-          dur: Math.max(0.05, secAtBeat(L2.total) - secAtBeat(sb)),
-          endBeat: L2.total,
-        };
-      } else {
-        st.finished = true;
-        plan = null;
+    if (audioPlanRef.current.anchored) return;
+    audioPlanRef.current.anchored = syncStretch();
+  }
+
+  /**
+   * Watchdog: the beat clock and the stretch nodes both advance from the
+   * AudioContext clock, so they should not drift. If the node's reported
+   * inputTime says otherwise (confirmed twice, >80 ms), re-anchor the beat
+   * clock to the audio — the audio is the source of truth.
+   */
+  function checkStretchDrift(now: number) {
+    const a = stretchAnchor.current;
+    if (!a) return;
+    const reported = stretch.primaryInputTime();
+    if (reported <= 0) return;
+    const expected = a.input + (now - a.output) * a.rate;
+    let diff = reported - expected;
+    const len = a.loopEnd > a.loopStart ? a.loopEnd - a.loopStart : 0;
+    if (len > 0) diff = (((diff % len) + len + len / 2) % len) - len / 2;
+    if (a.cal === undefined) { a.cal = diff; a.pending = 0; return; }
+    const drift = diff - a.cal;
+    if (Math.abs(drift) > 0.08) {
+      a.pending = (a.pending ?? 0) + 1;
+      if (a.pending >= 2) {
+        posRef.current += (drift * live.current.bpm) / 60;
+        resyncScheduler();
+        a.cal = diff;
+        a.pending = 0;
       }
-    }
-    st.plan = plan;
-  };
+    } else a.pending = 0;
+  }
 
   // ---- MIDI input & control links
   const noteOn = useCallback((m: number) => {
@@ -746,15 +795,20 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // the rAF timestamp so the playhead still moves.
     const ctxRunning = () => engine.ctx?.state === "running";
     let last = ctxRunning() ? engine.ctx!.currentTime : performance.now() / 1000;
+    let frames = 0;
     const iv = window.setInterval(pumpScheduler, 300);
     const frame = (ts: number) => {
       const L = live.current;
-      const now = ctxRunning() ? engine.ctx!.currentTime : ts / 1000;
+      const running = ctxRunning();
+      const now = running ? engine.ctx!.currentTime : ts / 1000;
       const dt = Math.min(30, Math.max(0, now - last));
       last = now;
       const bd = 60 / (L.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
       pumpScheduler();
+      // Watchdog (~every 30 frames): keep the beat clock glued to the stretch
+      // nodes' reported position over long sessions.
+      if (running && L.realAudio && ++frames % 30 === 0) checkStretchDrift(now);
 
       const c = countRef.current;
       if (c.active) {
@@ -788,6 +842,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       if (p >= L.total) {
         p = 0;
         setPlaying(false);
+        stopRealAudio();
         posRef.current = 0;
         shownBeat.current = 0;
         paint(0);
@@ -815,9 +870,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     paint(bar * 4);
     setPos(bar * 4);
     if (playingRef.current) {
-      engine.stopBuffers();
-      resetAudioPlan();
       resyncScheduler();
+      syncStretch({ immediate: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine]);
@@ -831,9 +885,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     paint(b);
     setPos(b);
     if (playingRef.current) {
-      engine.stopBuffers();
-      resetAudioPlan();
       resyncScheduler();
+      syncStretch({ immediate: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine]);
@@ -862,8 +915,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (playingRef.current) {
       countRef.current.active = false;
       setCountIn(0);
-      engine.stopBuffers();
-      resetAudioPlan();
+      stopRealAudio();
       setPlaying(false);
       return;
     }
@@ -874,6 +926,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     resetAudioPlan();
     resyncScheduler();
     setPlaying(true);
+    // Real audio anchors on the first scheduler pump (after count-in, if any).
   }, [engine]);
 
   // ---- helpers used by commands
@@ -1154,10 +1207,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     setAnalysis(null);
     setWave(null);
     setAudioState("none");
+    setStretchErr(null);
     engine.setMixBuffer(null);
     engine.stemBufs = {};
-    engine.stopBuffers();
-    resetAudioPlan();
+    stopRealAudio();
+    void stretch.clearAll();
     setPast([]); setFuture([]);
     setBars(loadChart(cKey, SONG.bars));
     try { localStorage.removeItem(analysisKey); } catch { /* noop */ }
@@ -1332,11 +1386,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
               {audioState !== "ready" && (
                 <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Demo backing</span></button>
               )}
-              <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective`}>
+              <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective · pitch preserved`}>
                 <button type="button" onClick={() => run("speed.down")} aria-label="Slower by 5%"><Icon name="minus" size={13} /></button>
                 <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>
                 <button type="button" onClick={() => run("speed.up")} aria-label="Faster by 5%"><Icon name="plus" size={13} /></button>
               </div>
+              {stretchErr && (
+                <span className="stretch-error" role="alert" title={stretchErr}>
+                  <Icon name="x" size={13} />
+                  <span>Time-stretch engine failed — real-audio playback off, synth backing only</span>
+                </span>
+              )}
             </div>
 
           </div>

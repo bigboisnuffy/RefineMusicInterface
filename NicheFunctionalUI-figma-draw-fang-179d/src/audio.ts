@@ -116,10 +116,11 @@ export class Engine {
     }
   }
 
-  /* ---- decoded audio buffers (real analysis results) ---- */
+  /* ---- decoded audio buffers (real analysis results) ----
+     Playback of these goes through the Signalsmith Stretch nodes (src/stretch.ts)
+     so speed changes keep pitch. Buffer sources with playbackRate are gone. */
   mixBuf: AudioBuffer | null = null;
   stemBufs: Partial<Record<StemId, AudioBuffer>> = {};
-  private bufSources = new Set<AudioBufferSourceNode>();
 
   setMixBuffer(b: AudioBuffer | null) { this.mixBuf = b; }
   setStemBuffer(id: StemId, b: AudioBuffer | null) {
@@ -127,31 +128,8 @@ export class Engine {
   }
   hasStemBuffers() { return Object.keys(this.stemBufs).length > 0; }
 
-  /** Schedule a stretch of an AudioBuffer at an absolute AudioContext time. */
-  startBuffer(buf: AudioBuffer, when: number, offset: number, dur: number, dest: AudioNode, rate = 1) {
-    const ctx = this.ctx!;
-    const s = ctx.createBufferSource();
-    s.buffer = buf;
-    s.playbackRate.value = rate;
-    s.connect(dest);
-    s.start(when, Math.max(0, offset), Math.max(0.01, dur));
-    this.bufSources.add(s);
-    s.onended = () => this.bufSources.delete(s);
-    return s;
-  }
-
-  stopBuffers() {
-    for (const s of [...this.bufSources]) { try { s.stop(); } catch { /* already ended */ } }
-    this.bufSources.clear();
-  }
-
-  setBufferRate(rate: number) {
-    for (const s of this.bufSources) s.playbackRate.value = rate;
-  }
-
   dispose() {
     if (!this.ctx) return;
-    this.stopBuffers();
     try { void this.ctx.close(); } catch { /* already closed */ }
     this.ctx = null;
   }
