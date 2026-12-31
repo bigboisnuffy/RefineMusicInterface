@@ -22,3 +22,5 @@ huggingface_hub # demucs fetches its model from the Hugging Face hub
 fastapi
 uvicorn[standard]
 python-multipart
+
+basic-pitch      # Spotify note transcription — chord verification + piano roll notes (optional step)

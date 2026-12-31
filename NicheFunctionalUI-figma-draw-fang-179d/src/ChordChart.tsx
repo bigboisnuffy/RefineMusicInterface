@@ -28,8 +28,11 @@ export default function ChordChart({
   activeShape,
   focusShape,
   onStrum,
+  onPlayChord,
   onJumpToBar,
   onClose,
+  onExportMidi,
+  verify,
   nashvilleMode = "off",
   nashvilleFromRelativeMajor = false,
   numberSystem = "arabic",
@@ -43,8 +46,13 @@ export default function ChordChart({
   activeShape?: string;
   focusShape?: string | null;
   onStrum?: (frets: number[]) => void;
+  /** Preview any chord symbol (piano/bass/ukulele have no strum shape). */
+  onPlayChord?: (name: string) => void;
   onJumpToBar?: (barIndex: number) => void;
   onClose: () => void;
+  onExportMidi?: () => void;
+  /** Basic Pitch chord-match scores keyed by sounding chord name (0–1). */
+  verify?: Record<string, number>;
   nashvilleMode?: "off" | "on" | "both";
   nashvilleFromRelativeMajor?: boolean;
   numberSystem?: NumeralSystem;
@@ -100,6 +108,7 @@ export default function ChordChart({
                 const v = isGuitar ? voicingFor(e.shape) : null;
                 const isActive = !!activeShape && e.shape === activeShape;
                 const isFocused = !!focusShape && e.shape === focusShape;
+                const match = verify?.[e.sounding];
                 return (
                   <div
                     key={e.shape}
@@ -123,9 +132,12 @@ export default function ChordChart({
 
                     <button
                       type="button"
-                      onClick={() => v && onStrum?.(v.frets)}
-                      className="flex flex-col items-center gap-1 bg-transparent border-0 p-0 cursor-pointer"
-                      title={v ? `Click to hear ${shown}` : undefined}
+                      onClick={() => {
+                        if (v && onStrum) onStrum(v.frets);
+                        else onPlayChord?.(shown);
+                      }}
+                      className="flex flex-col items-center gap-1 bg-transparent border-0 p-0 cursor-pointer rounded-[var(--r-xs)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                      title={v ? `Click to hear ${shown}` : onPlayChord ? `Click to hear ${shown}` : undefined}
                     >
                       {instrument === "chords" ? (
                         nashvilleMode === "on" ? (
@@ -156,6 +168,14 @@ export default function ChordChart({
                         <code className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
                           {v ? fretText(v) : "No shape"}
                         </code>
+                      )}
+                      {match !== undefined && (
+                        <span
+                          className={cn("cc-verify", match >= 0.99 ? "full" : match >= 0.6 ? "ok" : "low")}
+                          title={`Basic Pitch heard ${Math.round(match * 100)}% of this chord's notes while it played — a quick check that the detected chord matches the audio.`}
+                        >
+                          {match >= 0.99 ? "✓ verified" : `${Math.round(match * 100)}% match`}
+                        </span>
                       )}
                     </button>
 
@@ -202,6 +222,11 @@ export default function ChordChart({
           <span className="text-[11px] text-[var(--muted-foreground)]">
             Low → high · <b className="text-[var(--foreground)]">×</b> muted · <b className="text-[var(--foreground)]">○</b> open · click any chord to preview
           </span>
+          {onExportMidi && (
+            <Button size="sm" variant="secondary" onClick={onExportMidi}>
+              Export .mid
+            </Button>
+          )}
           <Button size="sm" onClick={onClose}>Done</Button>
         </DialogFooter>
       </DialogContent>

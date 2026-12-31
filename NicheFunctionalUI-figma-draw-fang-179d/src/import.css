@@ -1,0 +1,154 @@
+/* ============================================================
+   Import & analysis feedback
+   - the animated acknowledgement in the "Add a song" sheet
+   - the import stage that replaces the chart while a song is analysed
+   - library rows that stay usable while a song is in progress
+   Everything here respects the app's reduced-motion setting (the
+   `.reduce-motion` rule in styles.css) and the OS preference.
+   ============================================================ */
+
+/* workbench.css has referenced --ease-out since its first commit, but it was
+   never defined, so every animation using it (panel slide-ins, modals, the
+   playhead line) silently never ran. Chord-change selectors stay instant:
+   the "plain highlight swap" block at the end of workbench.css overrides them. */
+:root { --ease-out: var(--ease); }
+
+/* ---- equaliser: the mark for "work in progress" ---- */
+.eq { display: inline-flex; align-items: flex-end; justify-content: center; gap: 3px; height: 1em; width: 1.9em; }
+.eq i { display: block; width: 22%; min-width: 2px; height: 100%; border-radius: 2px; background: currentColor; transform-origin: bottom; animation: eq-bounce 1.05s ease-in-out infinite; }
+@keyframes eq-bounce { 0%, 100% { transform: scaleY(0.28); } 45% { transform: scaleY(1); } 70% { transform: scaleY(0.55); } }
+
+/* ---- indeterminate progress (upload / queue / loading) ---- */
+.indeterminate { position: relative; width: 100%; height: 5px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.indeterminate.dim { opacity: 0.55; }
+.indeterminate i { position: absolute; inset: 0; width: 38%; border-radius: inherit; background: linear-gradient(90deg, transparent, var(--blue-hi) 35%, var(--blue-hi) 65%, transparent); animation: indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+@keyframes indeterminate { from { transform: translate3d(-110%, 0, 0); } to { transform: translate3d(290%, 0, 0); } }
+
+/* ---- badge for a failed / cancelled analysis ---- */
+.badge.fail { background: var(--red-soft); color: #ff6961; }
+
+/* ---- nav: analysis engine not answering ---- */
+.engine-pill { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border-radius: 99px; background: var(--orange-soft); color: var(--orange); font-size: 11.5px; font-weight: 600; white-space: nowrap; animation: fade-slide 0.25s var(--ease-out) both; }
+.engine-pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: breathe 1.4s ease-in-out infinite; }
+
+/* ============================================================
+   Add-a-song sheet
+   ============================================================ */
+.drop-icon { transition: transform var(--transition-base), background-color var(--transition-fast), color var(--transition-fast); }
+.drop:hover .drop-icon { color: var(--blue-hi); transform: translate3d(0, -2px, 0); }
+.drop.over .drop-icon { color: var(--blue-hi); background: var(--blue-soft); animation: drop-bob 0.7s ease-in-out infinite; }
+@keyframes drop-bob { 50% { transform: translate3d(0, -5px, 0); } }
+.drop.over { box-shadow: 0 0 0 4px var(--blue-soft); }
+
+.sheet-icon { transition: background-color var(--transition-fast), color var(--transition-fast); }
+.sheet-icon.is-adding { color: var(--blue-hi); }
+.sheet-icon .eq { font-size: 18px; }
+
+.adding { display: flex; flex-direction: column; gap: 18px; padding: 6px 2px 4px; animation: fade-slide 0.3s var(--ease-out) both; }
+.adding-file { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.adding-cover { flex: none; width: 58px; height: 58px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(145deg, #2f4d7a, #5c4166); color: rgba(255, 255, 255, 0.92); }
+.adding-cover .eq { font-size: 22px; }
+.adding-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.adding-copy b { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.adding-copy span { font-size: 12px; color: var(--text-2); }
+
+/* ============================================================
+   Library rows: usable while in progress, removable
+   ============================================================ */
+.song-row-wrap { position: relative; display: flex; align-items: stretch; }
+.song-row-wrap + .song-row-wrap { border-top: 1px solid var(--hairline); }
+.song-row-wrap .song-row { flex: 1; min-width: 0; padding-right: 48px; }
+.song-row-wrap .song-row + .song-row { border-top: 0; }
+.song-row.pending { opacity: 1; cursor: pointer; }
+.row-del { position: absolute; right: 10px; top: 50%; transform: translate3d(0, -50%, 0); opacity: 0; color: var(--text-3); transition: opacity var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast); }
+.song-row-wrap:hover .row-del, .row-del:focus-visible, .row-del.armed { opacity: 1; }
+.row-del:hover { color: var(--text); background: var(--surface-3); }
+.row-del.armed { color: #ff6961; background: var(--red-soft); }
+.row-progress .eq { font-size: 13px; color: var(--blue-hi); }
+.song-card.pending { opacity: 1; cursor: pointer; }
+.badge.run .eq { font-size: 11px; }
+.shelf-empty { grid-column: 1 / -1; }
+
+/* ============================================================
+   Import stage (centre pane while a song is analysed)
+   ============================================================ */
+.import-stage { flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: 28px 20px; animation: fade-slide 0.32s var(--ease-out) both; }
+.imp-card { width: min(560px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px; }
+
+.imp-ring-wrap { position: relative; width: 128px; height: 128px; }
+.imp-ring { display: block; transform: rotate(-90deg); }
+.imp-ring-track { fill: none; stroke: var(--surface-3); stroke-width: 7; }
+.imp-ring-fill { fill: none; stroke: var(--blue-hi); stroke-width: 7; stroke-linecap: round; transition: stroke-dashoffset 0.45s var(--ease); }
+.mode-error .imp-ring-fill, .mode-cancelled .imp-ring-fill { stroke: var(--red); }
+.mode-loading .imp-ring-fill { stroke: var(--green); }
+.mode-waiting .imp-ring-fill, .mode-queued .imp-ring-fill { stroke: var(--orange); }
+.imp-ring-center { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); }
+.imp-ring-center b { font-family: var(--mono); font-size: 28px; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; animation: count-tick 0.3s var(--ease-out); }
+.imp-ring-center b small { font-size: 14px; color: var(--text-3); margin-left: 1px; }
+.imp-ring-center .eq { font-size: 26px; color: var(--blue-hi); }
+.mode-waiting .imp-ring-center .eq, .mode-queued .imp-ring-center .eq { color: var(--orange); }
+.mode-error .imp-ring-center { color: #ff6961; }
+.mode-loading .imp-ring-center { color: var(--green); }
+@keyframes count-tick { from { transform: scale(0.92); opacity: 0.5; } }
+
+.imp-copy h2 { margin: 4px 0 8px; font-size: clamp(22px, 2.4vw, 30px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+.imp-head { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); animation: fade-slide 0.28s var(--ease-out) both; }
+.imp-sub { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--text-2); max-width: 46ch; }
+
+.imp-steps { list-style: none; margin: 4px 0 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.imp-step { position: relative; display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 10px; padding: 9px 12px 12px; border-radius: var(--r-md); background: var(--surface-1); border: 1px solid var(--hairline); overflow: hidden; animation: fade-slide 0.3s var(--ease-out) both; transition: border-color var(--transition-fast), background-color var(--transition-fast); }
+.imp-step:nth-child(1) { animation-delay: 0.03s; } .imp-step:nth-child(2) { animation-delay: 0.08s; } .imp-step:nth-child(3) { animation-delay: 0.13s; } .imp-step:nth-child(4) { animation-delay: 0.18s; } .imp-step:nth-child(5) { animation-delay: 0.23s; }
+.imp-step.running { border-color: color-mix(in srgb, var(--blue) 45%, transparent); background: color-mix(in srgb, var(--blue-soft) 55%, var(--surface-1)); }
+.imp-step-dot { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3); color: var(--text-3); }
+.imp-step.running .imp-step-dot { background: var(--blue-soft); color: var(--blue-hi); }
+.imp-step.done .imp-step-dot { background: var(--green-soft); color: var(--green); }
+.imp-step.failed .imp-step-dot { background: var(--surface-3); color: var(--text-3); }
+.imp-step-dot .eq { font-size: 10px; }
+.imp-step-name { display: flex; flex-direction: column; gap: 1px; font-size: 13px; font-weight: 600; min-width: 0; }
+.imp-step-name em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text-3); }
+.imp-step.failed .imp-step-name, .imp-step.failed .imp-step-val { color: var(--text-3); }
+.imp-step-val { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.imp-step.running .imp-step-val { color: var(--blue-hi); }
+.imp-step.done .imp-step-val { color: var(--green); }
+.imp-step-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: transparent; }
+.imp-step-bar i { display: block; height: 100%; width: 100%; background: var(--blue-hi); transform-origin: left center; transition: transform 0.4s var(--ease); }
+.imp-step.done .imp-step-bar i { background: var(--green); }
+.imp-step.queued .imp-step-bar i, .imp-step.failed .imp-step-bar i { background: var(--surface-4); }
+
+.imp-meta { display: flex; justify-content: space-between; width: 100%; margin: 0; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.imp-log { width: 100%; margin: 0; padding: 10px 12px; border-radius: var(--r-sm); background: var(--canvas-2); border: 1px solid var(--hairline); font-family: var(--mono); font-size: 10.5px; line-height: 1.55; color: var(--text-3); white-space: pre-wrap; word-break: break-word; text-align: left; max-height: 92px; overflow: hidden; }
+.imp-actions { display: flex; gap: 10px; margin-top: 2px; }
+
+/* ---- analysis panel: the song's own audio, per-step progress ---- */
+.ana-file { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--surface-2); min-width: 0; }
+.ana-file > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ana-file b { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ana-file em { font-style: normal; font-size: 10.5px; color: var(--text-3); }
+.ana-step { position: relative; overflow: hidden; }
+.ana-step.off { opacity: 0.6; cursor: not-allowed; }
+.ana-step-state { display: inline-flex; align-items: center; gap: 5px; }
+.ana-step-state .eq, .ana-progress-meta .eq { font-size: 11px; color: var(--blue-hi); }
+.ana-step-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
+.ana-step-bar i { display: block; height: 100%; background: var(--blue-hi); transform-origin: left center; transition: transform 0.4s var(--ease); }
+
+/* ---- while a song is pending: quiet stand-ins for the chart's numbers ---- */
+.tb-pill-importing { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 99px; background: var(--blue-soft); color: var(--blue-hi); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.tb-pill-importing i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: breathe 1.3s ease-in-out infinite; }
+.now-chord.is-pending { color: var(--text-3); }
+.play-btn.locked { opacity: 0.55; cursor: progress; }
+.play-btn.locked .ic { animation: breathe 1.4s ease-in-out infinite; }
+.tp-pending { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.timeline-pending { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px; border-top: 1px solid var(--hairline); color: var(--text-2); font-size: 12px; }
+.timeline-pending em { margin-left: auto; font-style: normal; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
+/* No timeline inside, so the dock gives up its reserved height. */
+.timeline-dock:has(> .timeline-pending) { min-height: 0; }
+.tp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue-hi); animation: breathe 1.3s ease-in-out infinite; }
+
+/* Reduced motion: nothing loops or slides; state still changes instantly. */
+@media (prefers-reduced-motion: reduce) {
+  .eq i, .indeterminate i, .drop.over .drop-icon, .engine-pill i, .tb-pill-importing i, .tp-dot, .play-btn.locked .ic { animation: none; }
+  .eq i { transform: scaleY(0.7); }
+  .indeterminate i { width: 100%; background: var(--blue-hi); opacity: 0.6; }
+  .import-stage, .imp-card, .imp-step, .imp-head, .adding, .engine-pill, .imp-ring-center b { animation: none; }
+  .imp-ring-fill, .imp-step-bar i { transition: none; }
+}

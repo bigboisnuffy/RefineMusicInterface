@@ -8,23 +8,34 @@ import { cn } from "./lib/utils";
 /* ---------- piano keyboard ---------- */
 
 const BLACK_PC = new Set([1, 3, 6, 8, 10]);
-const KEY_W = 15;
-const LO_MIDI = 48; // C3
-const HI_MIDI = 72; // C5
+const KEY_W = 20; // white key width, in viewBox units
+const KEY_H = 100; // white key length — a real key is ~1:5
+const PAD = 3; // frame padding
+const BLACK_W = KEY_W * 0.6;
+const BLACK_H = KEY_H * 0.6;
+const WHITES = 8; // one octave: seven white keys plus the octave key
+const KB_W = WHITES * KEY_W + PAD * 2;
+const KB_H = KEY_H + PAD * 2;
 
 /**
- * Compact piano keyboard with chord tones lit. The notated bass note (root,
- * or the slash note) gets the loop colour on its lowest occurrence, so
- * inversions and slash chords like D/F# read at a glance.
+ * Compact one-octave piano keyboard with the chord tones lit. The octave
+ * starts on the white key at or below the bass note, so the lit keys read
+ * as the chord voiced upward from its bass (D/F# shows F# · A · D) and
+ * slash chords and inversions are obvious at a glance. The bass key takes
+ * the loop colour, the other tones the accent. Note names sit inside the
+ * lit keys; pass `labels={false}` where the diagram renders too small for
+ * them to read (the transport, split bars).
  */
 export const PianoKeys = memo(function PianoKeys({
   name,
   className,
   active = false,
+  labels = true,
 }: {
   name: string;
   className?: string;
   active?: boolean;
+  labels?: boolean;
 }) {
   const pcs = chordTones(name);
   if (!pcs.length) return null;
@@ -32,48 +43,46 @@ export const PianoKeys = memo(function PianoKeys({
   const bassPc = spec ? ((spec.bass % 12) + 12) % 12 : pcs[0];
   const flats = prefersFlats(spec?.root ?? 0);
   const lit = new Set(pcs);
+  // A black bass starts its octave on the white key beneath it.
+  const startPc = BLACK_PC.has(bassPc) ? (bassPc + 11) % 12 : bassPc;
 
+  // Semitone offsets from the octave's first key, split by key colour.
   const whites: number[] = [];
   const blacks: number[] = [];
-  for (let m = LO_MIDI; m <= HI_MIDI; m++) (BLACK_PC.has(m % 12) ? blacks : whites).push(m);
-  const whiteIndex = new Map(whites.map((m, i) => [m, i]));
-  const lowestBass = blacks.concat(whites).filter((m) => m % 12 === bassPc).sort((a, b) => a - b)[0];
-
-  const W = whites.length * KEY_W;
-  const H = 80;
-  const blackW = KEY_W * 0.6;
-  const blackH = H * 0.6;
+  for (let k = 0; k <= 12; k++) (BLACK_PC.has((startPc + k) % 12) ? blacks : whites).push(k);
+  const whiteIndex = new Map(whites.map((k, i) => [k, i]));
+  const pcOfKey = (k: number) => (startPc + k) % 12;
+  // Only the lowest occurrence of the bass pitch class is the bass key.
+  const isBass = (k: number) => k < 12 && pcOfKey(k) === bassPc;
 
   return (
-    <svg className={cn("pkb", active && "cd-active", className)} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${name} piano chord`}>
+    <svg className={cn("pkb", active && "cd-active", className)} viewBox={`0 0 ${KB_W} ${KB_H}`} role="img" tabIndex={0}
+      aria-label={`${name} piano chord: ${pcs.map((p) => noteName(p, flats)).join(", ")}, bass ${noteName(bassPc, flats)}`}>
       <title>{name} piano chord</title>
-      {whites.map((m) => {
-        const i = whiteIndex.get(m)!;
-        const x = i * KEY_W;
-        const isChord = lit.has(m % 12);
-        const isBass = m === lowestBass;
+      <rect className="pkb-frame" x={0.5} y={0.5} width={KB_W - 1} height={KB_H - 1} rx={6} />
+      {whites.map((k) => {
+        const x = PAD + whiteIndex.get(k)! * KEY_W;
+        const hot = lit.has(pcOfKey(k));
+        const bass = isBass(k);
         return (
-          <g key={m}>
-            <rect className={cn("pkb-w", isChord && "hot", isBass && "bass")} x={x + 0.5} y={0.5} width={KEY_W - 1} height={H - 24} rx={2} />
-            {isChord && (
-              <text className={cn("pkb-n", isBass && "bass")} x={x + KEY_W / 2} y={H - 9} textAnchor="middle">{noteName(m % 12, flats)}</text>
+          <g key={k}>
+            <rect className={cn("pkb-w", hot && "hot", bass && "bass")} x={x} y={PAD} width={KEY_W - 1.2} height={KEY_H} rx={2.5} />
+            {hot && labels && (
+              <text className={cn("pkb-n", bass && "bass")} x={x + (KEY_W - 1.2) / 2} y={PAD + KEY_H - 6} textAnchor="middle">{noteName(pcOfKey(k), flats)}</text>
             )}
           </g>
         );
       })}
-      {blacks.map((m) => {
-        // A black key sits on the boundary after the white key a semitone below it.
-        const below = m - 1;
-        if (!whiteIndex.has(below)) return null;
-        const i = whiteIndex.get(below)!;
-        const isChord = lit.has(m % 12);
-        const isBass = m === lowestBass;
-        const x = (i + 1) * KEY_W - blackW / 2;
+      {blacks.map((k) => {
+        // A black key straddles the boundary after the white key a semitone below.
+        const cx = PAD + (whiteIndex.get(k - 1)! + 1) * KEY_W;
+        const hot = lit.has(pcOfKey(k));
+        const bass = isBass(k);
         return (
-          <g key={m}>
-            <rect className={cn("pkb-b", isChord && "hot", isBass && "bass")} x={x} y={0.5} width={blackW} height={blackH} rx={2} />
-            {isChord && (
-              <text className={cn("pkb-nb", isBass && "bass")} x={x + blackW / 2} y={blackH + 10} textAnchor="middle">{noteName(m % 12, flats)}</text>
+          <g key={k}>
+            <rect className={cn("pkb-b", hot && "hot", bass && "bass")} x={cx - BLACK_W / 2} y={PAD} width={BLACK_W} height={BLACK_H} rx={2} />
+            {hot && labels && (
+              <text className={cn("pkb-nb", bass && "bass")} x={cx} y={PAD + BLACK_H - 4} textAnchor="middle">{noteName(pcOfKey(k), flats)}</text>
             )}
           </g>
         );
@@ -115,7 +124,7 @@ function Fretboard({
 
   return (
     <span className={cn("inline-flex flex-col items-center gap-0.5", className)}>
-      <svg className={cn("cd fbd", active && "cd-active")} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${name} chord diagram`}>
+      <svg className={cn("cd fbd", active && "cd-active")} viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0} aria-label={`${name} chord diagram`}>
         <title>{name}</title>
         {shape.baseFret === 1 ? (
           <line className="cd-nut" x1={left - 1} y1={top} x2={right + 1} y2={top} />
@@ -174,6 +183,7 @@ export function InstrumentDiagram({
   className,
   active = false,
   showFret = false,
+  labels = true,
 }: {
   name: string;
   instrument: Instrument;
@@ -181,9 +191,11 @@ export function InstrumentDiagram({
   active?: boolean;
   /** Show the guitar fret shape (e.g. "x32010") under the diagram. */
   showFret?: boolean;
+  /** Piano only: note names inside the lit keys. Off where the keyboard renders too small to read them. */
+  labels?: boolean;
 }) {
   switch (instrument) {
-    case "piano": return <PianoKeys name={name} className={className} active={active} />;
+    case "piano": return <PianoKeys name={name} className={className} active={active} labels={labels} />;
     case "bass": return <BassDiagram name={name} className={className} active={active} />;
     case "ukulele": return <UkuleleDiagram name={name} className={className} active={active} />;
     case "guitar": return <ChordDiagram name={name} className={className} active={active} showFret={showFret} />;

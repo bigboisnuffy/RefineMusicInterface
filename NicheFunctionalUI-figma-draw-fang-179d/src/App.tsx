@@ -1,26 +1,28 @@
 import { memo, useCallback, useEffect, useState } from "react";
-import Project, { Start } from "./Project";
-import { Home, ImportSheet, Library, Settings, Track } from "./Screens";
+import Project, { type Start } from "./Project";
+import { Home, ImportSheet, Library, Settings } from "./Screens";
 import { Icon, Segmented } from "./ui";
 import { prefersReducedMotion, SETTINGS_EVENT } from "./settings";
+import { addTracks, db, removeTrack, useLibrary, type PendingSong, type Track } from "./db";
+import { analyseTrack, cancelTrack, initImporter, useServerInfo } from "./importer";
+import "./import.css";
 
 type Screen = "home" | "library" | "settings";
 type Origin = "home" | "library";
-
-// Only the bundled demo ships with the app; everything else is a real import.
-const SEED: Track[] = [
-  { id: 1, title: "Harbour Lights", artist: "Demo track", key: "G major", bpm: 96, progress: 100, source: "file", practised: "yesterday", demo: true },
-];
 
 // Memoised so background library analysis never re-renders the open workbench.
 const ProjectView = memo(Project);
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("home");
-  const [tracks, setTracks] = useState(SEED);
-  const [open, setOpen] = useState<{ t: Track; start?: Start; from: Origin } | null>(null);
+  // The library lives in IndexedDB; it is undefined for the first tick only.
+  const tracks = useLibrary();
+  const [open, setOpen] = useState<{ id: number; track: Track; start?: Start; from: Origin } | null>(null);
   const [adding, setAdding] = useState(false);
   const [reduced, setReduced] = useState(prefersReducedMotion);
+  const server = useServerInfo();
+
+  useEffect(() => { initImporter(); }, []);
 
   useEffect(() => {
     const sync = () => setReduced(prefersReducedMotion());
@@ -35,31 +37,34 @@ export default function App() {
 
   const onBack = useCallback(() => setOpen(null), []);
 
-  const add = (title: string, source: string, file?: File) => {
-    const name = title.trim() || "Untitled";
-    const t: Track = {
-      id: Date.now(),
-      title: name.replace(/\b\w/g, (c) => c.toUpperCase()),
-      artist: "Imported",
-      // File imports stay "Detecting" until the real analysis reports back.
-      key: "Detecting",
-      bpm: 0,
-      progress: 0,
-      source,
-      practised: "never",
-      file,
-    };
-    setTracks((ts) => [...ts, t]);
+  // Persist every song (audio included), then queue the quick analysis pass.
+  // The first one opens straight away; the rest show their progress in the library.
+  const add = useCallback(async (songs: PendingSong[]) => {
+    const ids = await addTracks(songs);
     setAdding(false);
-    // A real file goes straight to its project, where the analysis starts.
-    if (file) setOpen({ t, from: "library" }); else setScreen("library");
-  };
-
-  // Real analysis results from the open project, mirrored onto its library row.
-  const onAnalysed = useCallback((id: number, { key, bpm }: { key: string; bpm: number }) => {
-    setTracks((ts) => ts.map((t) => (t.id === id ? { ...t, key, bpm, progress: 100 } : t)));
+    if (!ids.length) { setScreen("library"); return; }
+    ids.forEach((id) => void analyseTrack(id));
+    // The record was just written, so read it back once for the project's first render.
+    const first = await db.tracks.get(ids[0]);
+    if (!first) { setScreen("library"); return; }
+    void db.tracks.update(first.id, { openedAt: Date.now() }).catch(() => { /* storage unavailable */ });
+    // Back from a freshly added song lands on the library, as its button says.
+    setScreen("library");
+    setOpen({ id: first.id, track: { ...first, openedAt: Date.now() }, from: "library" });
   }, []);
 
+  const openTrack = useCallback((t: Track, from: Origin, start?: Start) => {
+    void db.tracks.update(t.id, { openedAt: Date.now(), updatedAt: Date.now() }).catch(() => { /* storage unavailable */ });
+    setOpen({ id: t.id, track: t, start, from });
+  }, []);
+
+  const remove = useCallback(async (id: number) => {
+    cancelTrack(id);
+    await removeTrack(id);
+    setOpen((o) => (o?.id === id ? null : o));
+  }, []);
+
+  const list = tracks ?? [];
   const navOptions = [
     { value: "home" as const, label: <><Icon name="home" size={14} /><span>Home</span></> },
     { value: "library" as const, label: <><Icon name="library" size={14} /><span>Library</span></> },
@@ -69,8 +74,8 @@ export default function App() {
   return (
     <div className={`stage ${reduced ? "reduce-motion" : ""}`}>
       {open ? (
-        <ProjectView track={open.t} start={open.start} onBack={onBack} backLabel={open.from === "home" ? "Home" : "Library"}
-          onAnalysed={(info) => onAnalysed(open.t.id, info)} />
+        <ProjectView trackId={open.id} initial={open.track} start={open.start} onBack={onBack} backLabel={open.from === "home" ? "Home" : "Library"}
+          onRemove={() => void remove(open.id)} />
       ) : (
         <div className="shell">
           <header className="app-nav">
@@ -82,14 +87,20 @@ export default function App() {
               <Segmented value={screen} options={navOptions} onChange={setScreen} label="Sections" />
             </nav>
             <div className="nav-end">
+              {/* Shown until the backend answers, so a cold start never looks like a broken import. */}
+              {server.ok === false && (
+                <span className="engine-pill" role="status" title="Songs you add are analysed as soon as the analysis engine is up.">
+                  <i />Analysis engine offline
+                </span>
+              )}
               <button className="btn btn-primary add-song" onClick={() => setAdding(true)}>
                 <Icon name="plus" size={15} /><span>Add song</span>
               </button>
             </div>
           </header>
           <div className="scroll" key={screen}>
-            {screen === "home" && <Home tracks={tracks} onOpen={(t, s) => setOpen({ t, start: s, from: "home" })} onImport={() => setAdding(true)} goLibrary={() => setScreen("library")} />}
-            {screen === "library" && <Library tracks={tracks} onOpen={(t) => setOpen({ t, from: "library" })} onImport={() => setAdding(true)} />}
+            {screen === "home" && <Home tracks={list} onOpen={(t, s) => openTrack(t, "home", s)} onImport={() => setAdding(true)} goLibrary={() => setScreen("library")} />}
+            {screen === "library" && <Library tracks={list} onOpen={(t) => openTrack(t, "library")} onImport={() => setAdding(true)} onRemove={(t) => void remove(t.id)} />}
             {screen === "settings" && <Settings />}
           </div>
         </div>

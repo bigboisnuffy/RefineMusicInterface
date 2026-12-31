@@ -3,15 +3,20 @@
     python analysis/server.py            # serves on http://127.0.0.1:8765
 
 Endpoints:
-    GET  /api/health                     -> {"ok": true}
-    POST /api/jobs                       multipart: file=<audio>  steps=demucs,beats,chords,key
+    GET  /api/health                     -> {"ok": true, "jobs": n, "capabilities": {...}}
+    POST /api/jobs                       multipart: file=<audio>  steps=beats,chords,key
+    POST /api/jobs/{id}/steps            form: steps=demucs      (extra passes on a finished job)
+    POST /api/jobs/{id}/cancel           -> stops a running job
     GET  /api/jobs/{id}                  -> job state, per-step progress, log tail
     GET  /api/jobs/{id}/files/{path}     -> result files (analysis.json, stems/*.wav, source audio)
 
-Each job runs analysis/analyze.py as a subprocess (which itself runs one
-model per process), so memory is released between steps. Step progress is
-parsed from the child's stdout.
+Each job runs analysis/analyze.py as a subprocess, which runs the beat,
+chord and key stages concurrently (one process each) and Demucs alone, so
+memory is released between steps. Progress is parsed from the child's
+stdout: `[<step>] <pct>%` lines are per-step progress, `--- <label>: ... ---`
+lines mark a step finished. Cancelling drops a file the child polls for.
 """
+import importlib.util
 import json
 import re
 import shutil
@@ -30,15 +35,19 @@ HERE = Path(__file__).resolve().parent
 JOBS_DIR = HERE / "jobs"
 AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aif", ".aiff"}
 
-STEP_IDS = ["demucs", "beats", "chords", "key"]
+STEP_IDS = ["demucs", "beats", "chords", "key", "notes"]
 # The human-readable step names analyze.py prints after "=== ... ===".
 LABEL_TO_STEP = {
     "demucs": "demucs",
     "beat-this (beat this!)": "beats",
     "lv-chordia chord recognition": "chords",
     "key estimate (krumhansl-schmuckler)": "key",
+    "basic-pitch note transcription": "notes",
 }
-PCT_RE = re.compile(r"(\d+)%\|")
+# Which Python package each optional step needs; a missing one is reported
+# up front instead of failing mid-job.
+STEP_PACKAGES = {"notes": "basic_pitch", "demucs": "demucs"}
+PCT_RE = re.compile(r"^\[(\w+)\] (\d+)%")
 DONE_RE = re.compile(r"---\s*(.+?):\s*([\d.]+)s,\s*peak RAM\s*([\d.]+)\s*GB\s*---")
 HEAD_RE = re.compile(r"===\s*(.+?)\s*===")
 
@@ -52,6 +61,11 @@ app.add_middleware(
 
 JOBS: dict[str, dict] = {}
 JOBS_DIR.mkdir(exist_ok=True)
+
+
+def capabilities() -> dict[str, bool]:
+    """Which optional steps can actually run in this environment."""
+    return {step: importlib.util.find_spec(pkg) is not None for step, pkg in STEP_PACKAGES.items()}
 
 
 def _job_path(job_id: str) -> Path:
@@ -71,18 +85,42 @@ def _public(job: dict) -> dict:
     }
 
 
-def _run_job(job_id: str, audio: Path, steps: list[str]) -> None:
+def _split_steps(raw: str) -> tuple[list[str], list[str]]:
+    """Validate a steps list and separate the ones whose optional backend
+    (basic_pitch, demucs) is not installed. Those are skipped rather than
+    rejecting the whole job, so a client that always asks for notes still
+    gets its chart; the job reports them as `unavailable`."""
+    wanted = [s.strip() for s in raw.split(",") if s.strip()]
+    bad = [s for s in wanted if s not in STEP_IDS]
+    if bad or not wanted:
+        raise HTTPException(400, f"steps must be a subset of {STEP_IDS}; got {wanted}")
+    caps = capabilities()
+    runnable = [s for s in wanted if s not in caps or caps[s]]
+    skipped = [s for s in wanted if s in caps and not caps[s]]
+    if not runnable and skipped:
+        raise HTTPException(400, "; ".join(f"{s} needs the {STEP_PACKAGES[s]} package, which is not installed" for s in skipped))
+    return runnable, skipped
+
+
+def _run_job(job_id: str, audio: Path, steps: list[str], skipped: list[str] = ()) -> None:
     job = JOBS[job_id]
     out_dir = _job_path(job_id) / "out"
-    cmd = [sys.executable, str(HERE / "analyze.py"), str(audio), "-o", str(out_dir)]
+    cancel_file = _job_path(job_id) / "cancel"
+    cancel_file.unlink(missing_ok=True)
+    job["cancelFile"] = str(cancel_file)
+    cmd = [sys.executable, str(HERE / "analyze.py"), str(audio), "-o", str(out_dir), "--cancel-file", str(cancel_file)]
     if set(steps) != set(STEP_IDS):
         cmd += ["--only", ",".join(steps)]
     # Merge rather than replace: extra steps run on a finished job keep the
     # record of the ones already done.
-    job["steps"] = {**job.get("steps", {}), **{s: {"state": "queued"} for s in steps}}
-    job["log"].append("")
+    job["steps"] = {
+        **job.get("steps", {}),
+        **{s: {"state": "queued"} for s in steps},
+        **{s: {"state": "unavailable", "error": f"{STEP_PACKAGES[s]} is not installed"} for s in skipped},
+    }
+    if skipped:
+        job["log"].append(f"skipped {', '.join(skipped)}: not installed in this environment")
     proc = subprocess.Popen(cmd, cwd=str(HERE.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    current = None
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -91,27 +129,48 @@ def _run_job(job_id: str, audio: Path, steps: list[str]) -> None:
                 del job["log"][:200]
             head = HEAD_RE.search(line)
             if head:
-                label = head.group(1).strip().lower()
-                step = LABEL_TO_STEP.get(label)
-                current = step if step in job["steps"] else None
-                if current:
-                    job["steps"][current] = {"state": "running", "pct": 0}
+                step = LABEL_TO_STEP.get(head.group(1).strip().lower())
+                if step in job["steps"]:
+                    job["steps"][step] = {"state": "running", "pct": 0}
                 continue
             done = DONE_RE.search(line)
-            if done and current and current in job["steps"]:
-                job["steps"][current] = {
-                    "state": "done",
-                    "seconds": float(done.group(2)),
-                    "peakRamGb": float(done.group(3)),
-                }
+            if done:
+                step = LABEL_TO_STEP.get(done.group(1).strip().lower())
+                if step in job["steps"]:
+                    job["steps"][step] = {
+                        "state": "done",
+                        "seconds": float(done.group(2)),
+                        "peakRamGb": float(done.group(3)),
+                    }
+                    # An optional step that failed prints its summary line and
+                    # then a warning; the warning below corrects the state.
                 continue
-            pct = PCT_RE.search(line)
-            if pct and current and current in job["steps"] and job["steps"][current]["state"] == "running":
-                job["steps"][current]["pct"] = int(pct.group(1))
+            pct = PCT_RE.match(line.strip())
+            if pct:
+                step = pct.group(1)
+                if step in job["steps"] and job["steps"][step]["state"] == "running":
+                    job["steps"][step]["pct"] = int(pct.group(2))
+                continue
+            # analyze.py prints a failed step's summary line first and the
+            # verdict after it, so an optional failure is briefly "done".
+            label = re.search(r"step '(.+?)' failed", line)
+            if label:
+                step = LABEL_TO_STEP.get(label.group(1).strip().lower())
+                if step in job["steps"]:
+                    info = job["steps"][step]
+                    job["steps"][step] = {"state": "failed", "seconds": info.get("seconds", 0.0), "error": "step did not complete"}
         code = proc.wait()
     except Exception as exc:  # noqa: BLE001 - surfaced to the client verbatim
         job["state"] = "error"
         job["error"] = f"analysis process error: {exc}"
+        _persist(job)
+        return
+    if code == 3:
+        job["state"] = "cancelled"
+        for s, info in job["steps"].items():
+            if info["state"] in ("queued", "running"):
+                job["steps"][s] = {"state": "cancelled"}
+        _persist(job)
         return
     if code != 0:
         job["state"] = "error"
@@ -146,15 +205,12 @@ def _persist(job: dict) -> None:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "jobs": len(JOBS)}
+    return {"ok": True, "jobs": sum(1 for j in JOBS.values() if j["state"] in ("queued", "running")), "capabilities": capabilities()}
 
 
 @app.post("/api/jobs")
-async def create_job(file: UploadFile | None = File(None), path: str | None = Form(None), steps: str = Form("demucs,beats,chords,key")):
-    wanted = [s.strip() for s in steps.split(",") if s.strip()]
-    bad = [s for s in wanted if s not in STEP_IDS]
-    if bad or not wanted:
-        raise HTTPException(400, f"steps must be a subset of {STEP_IDS}; got {wanted}")
+async def create_job(file: UploadFile | None = File(None), path: str | None = Form(None), steps: str = Form("beats,chords,key")):
+    wanted, skipped = _split_steps(steps)
 
     job_id = str(uuid.uuid4())
     jdir = _job_path(job_id)
@@ -198,7 +254,7 @@ async def create_job(file: UploadFile | None = File(None), path: str | None = Fo
             shutil.copyfile(audio, served)
         job["audioPath"] = str(served)
         audio = served
-    threading.Thread(target=_run_job, args=(job_id, audio, wanted), daemon=True).start()
+    threading.Thread(target=_run_job, args=(job_id, audio, wanted, skipped), daemon=True).start()
     return JSONResponse(_public(job), status_code=202)
 
 
@@ -207,10 +263,7 @@ async def add_steps(job_id: str, steps: str = Form(...)):
     """Run more steps on an existing job. analyze.py folds in whatever the job's
     output folder already holds, so the result is one merged analysis.json —
     e.g. beats/chords/key first for a quick chart, Demucs stems afterwards."""
-    wanted = [s.strip() for s in steps.split(",") if s.strip()]
-    bad = [s for s in wanted if s not in STEP_IDS]
-    if bad or not wanted:
-        raise HTTPException(400, f"steps must be a non-empty subset of {STEP_IDS}; got {wanted}")
+    wanted, skipped = _split_steps(steps)
     job = JOBS.get(job_id)
     if job is None:
         # Survived a server restart: rebuild the minimum _run_job needs.
@@ -228,7 +281,22 @@ async def add_steps(job_id: str, steps: str = Form(...)):
     job["audioPath"] = str(sources[0])
     job["state"] = "queued"
     job["error"] = None
-    threading.Thread(target=_run_job, args=(job_id, Path(job["audioPath"]), wanted), daemon=True).start()
+    threading.Thread(target=_run_job, args=(job_id, Path(job["audioPath"]), wanted, skipped), daemon=True).start()
+    return JSONResponse(_public(job), status_code=202)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Stop a running job. analyze.py polls its cancel file, kills every stage
+    process and exits with code 3, which marks the job cancelled."""
+    job = JOBS.get(job_id)
+    if job is None or job["state"] not in ("queued", "running"):
+        raise HTTPException(409, "job is not running")
+    cancel_file = job.get("cancelFile") or str(_job_path(job_id) / "cancel")
+    job["cancelFile"] = cancel_file
+    Path(cancel_file).parent.mkdir(parents=True, exist_ok=True)
+    Path(cancel_file).touch()
+    job["log"].append("cancel requested")
     return JSONResponse(_public(job), status_code=202)
 
 

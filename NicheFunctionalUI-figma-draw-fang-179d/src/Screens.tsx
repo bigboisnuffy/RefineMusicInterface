@@ -1,26 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { loadSettings, saveSettings, type Settings as Prefs } from "./settings";
+import { prefersReducedMotion } from "./settings";
 import { Icon, Segmented, Switch, type IconName } from "./ui";
+import { ago, trackReady, type PendingSong, type Track } from "./db";
 
-export type Track = {
-  id: number;
-  title: string;
-  artist: string;
-  key: string;
-  bpm: number;
-  progress: number;
-  source: string;
-  practised: string;
-  /** True when the bundled demo chart and stems belong to this track. */
-  demo?: boolean;
-  /**
-   * The picked audio File for local imports; the project screen runs the real
-   * analysis from it. File objects cannot be JSON-serialised, so if track
-   * persistence is ever added, strip `file` before saving — a reloaded track
-   * just has no file and stays "Detecting" until analysed again.
-   */
-  file?: File;
-};
+export type { Track };
 
 const COVERS = ["#3b4d6b", "#5c4166", "#2f5b58", "#6b4a3a", "#45543d", "#4d5069", "#63434b"];
 const hueOf = (s: string) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
@@ -40,13 +24,24 @@ export function Cover({ t, size = 56 }: { t: Track; size?: number }) {
   );
 }
 
-const ready = (t: Track) => t.progress >= 100;
+const ready = trackReady;
+const failed = (t: Track) => t.state === "error";
 const sourceLabel = (s: string) => (s === "link" ? "Direct link" : s === "file" ? "Local file" : s);
+const keyLabel = (t: Track) => (t.key === "Detecting" && failed(t) ? "Not analysed" : t.key);
+
+/** Animated equaliser bars — the mark for anything still being imported or analysed. */
+export function Equalizer({ bars = 5, className = "" }: { bars?: number; className?: string }) {
+  return (
+    <span className={`eq ${className}`} aria-hidden="true">
+      {Array.from({ length: bars }, (_, i) => <i key={i} style={{ animationDelay: `${(i % bars) * -0.13}s` }} />)}
+    </span>
+  );
+}
 
 function Badge({ t }: { t: Track }) {
-  return ready(t)
-    ? <span className="badge ok"><i />Ready</span>
-    : <span className="badge run"><i />Analysing {Math.floor(t.progress)}%</span>;
+  if (ready(t)) return <span className="badge ok"><i />Ready</span>;
+  if (failed(t)) return <span className="badge fail"><i />{t.error === "Cancelled" ? "Cancelled" : "Failed"}</span>;
+  return <span className="badge run"><i />Analysing {Math.floor(t.progress)}%</span>;
 }
 
 export function Home({ tracks, onOpen, onImport, goLibrary }: {
@@ -58,7 +53,18 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
   const hour = new Date().getHours();
   const hello = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const date = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  const first = tracks.find(ready) ?? tracks[0];
+  // "Continue" is the most recently opened song, ready or not — an import in
+  // flight is exactly what the user wants to get back to.
+  const recent = (a: Track, b: Track) => (b.openedAt ?? 0) - (a.openedAt ?? 0) || b.createdAt - a.createdAt;
+  const first = [...tracks].sort(recent)[0];
+  const resume = first?.practice?.loop && ready(first) ? first.practice : null;
+  const sub = !first
+    ? ""
+    : !ready(first)
+      ? failed(first) ? "Needs another try — open it to retry" : "Analysis in progress — open it to watch"
+      : resume
+        ? `Loop bars ${resume.loop!.a + 1}–${resume.loop!.b + 1} · ${resume.speed}% speed`
+        : "Open the song and practise at your own pace";
   return (
     <div className="screen home">
       <div className="page-head">
@@ -75,35 +81,55 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
 
       <div className="home-grid">
         <section className="card-surface hero">
-          <div className="eyebrow-row"><span className="eyebrow">Continue practising</span><span className="soft-pill"><i className="dot blue" />Loop saved</span></div>
-          <div className="hero-main">
-            <Cover t={first} size={112} />
-            <div className="hero-copy">
-              <h2>{first.title}</h2>
-              <p className="hero-sub">Chorus loop · bars 13–20 · 80% speed</p>
-              <div className="meta-row">
-                <span>{first.key}</span><i /><span>{first.bpm} bpm</span><i /><span>4/4</span>
+          <div className="eyebrow-row">
+            <span className="eyebrow">Continue practising</span>
+            {first && <Badge t={first} />}
+          </div>
+          {first ? (
+            <>
+              <div className="hero-main">
+                <Cover t={first} size={112} />
+                <div className="hero-copy">
+                  <h2>{first.title}</h2>
+                  <p className="hero-sub">{sub}</p>
+                  {ready(first) && (
+                    <div className="meta-row">
+                      <span>{first.key}</span><i /><span>{first.bpm ? `${first.bpm} bpm` : "Tempo pending"}</span><i /><span>4/4</span>
+                    </div>
+                  )}
+                  <p className="dim">Last practised {ago(first.openedAt, "never")}</p>
+                </div>
               </div>
-              <p className="dim">Last practised {first.practised}</p>
+              <div className="hero-foot">
+                {resume
+                  ? <button className="btn btn-primary btn-lg" onClick={() => onOpen(first, { loop: resume.loop!, speed: resume.speed })}>
+                      <Icon name="play" size={13} />Resume loop
+                    </button>
+                  : <button className="btn btn-primary btn-lg" onClick={() => onOpen(first)}>
+                      <Icon name={ready(first) ? "play" : "pulse"} size={13} />{ready(first) ? "Open song" : failed(first) ? "Retry analysis" : "View progress"}
+                    </button>}
+                {resume && <button className="btn btn-secondary btn-lg" onClick={() => onOpen(first)}>Open song</button>}
+              </div>
+            </>
+          ) : (
+            <div className="hero-main">
+              <div className="hero-copy">
+                <h2>Your practice room is quiet</h2>
+                <p className="hero-sub">Add a song and its chords, key and tempo appear automatically.</p>
+              </div>
             </div>
-          </div>
-          <div className="hero-foot">
-            <button className="btn btn-primary btn-lg" onClick={() => onOpen(first, { loop: { a: 12, b: 19 }, speed: 80 })}>
-              <Icon name="play" size={13} />Resume loop
-            </button>
-            <button className="btn btn-secondary btn-lg" onClick={() => onOpen(first)}>Open song</button>
-          </div>
+          )}
         </section>
 
         <section className="card-surface quick">
           <button className="quick-tile" onClick={onImport}>
             <span className="tile-icon blue"><Icon name="plus" size={17} /></span>
-            <span className="tile-copy"><b>Add a song</b><span>Local file or direct audio link</span></span>
+            <span className="tile-copy"><b>Add a song</b><span>Drop in an audio file or paste a direct link</span></span>
             <Icon name="chevronRight" size={15} />
           </button>
           <button className="quick-tile" onClick={goLibrary}>
             <span className="tile-icon"><Icon name="library" size={17} /></span>
-            <span className="tile-copy"><b>Browse library</b><span>{tracks.length} songs in your collection</span></span>
+            <span className="tile-copy"><b>Browse library</b><span>{tracks.length} song{tracks.length === 1 ? "" : "s"} in your collection</span></span>
             <Icon name="chevronRight" size={15} />
           </button>
         </section>
@@ -114,22 +140,41 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
         <button className="link-btn" onClick={goLibrary}>See all <Icon name="arrowRight" size={13} /></button>
       </div>
       <div className="shelf">
-        {tracks.slice(0, 5).map((t) => (
-          <button key={t.id} className="song-card" disabled={!ready(t)} onClick={() => onOpen(t)}>
+        {[...tracks].sort((a, b) => (b.openedAt ?? 0) - (a.openedAt ?? 0)).slice(0, 5).map((t) => (
+          <button key={t.id} className={`song-card ${ready(t) ? "" : "pending"}`} onClick={() => onOpen(t)}>
             <Cover t={t} size={120} />
             <b>{t.title}</b>
-            <span className="dim">{t.key} · {t.bpm} bpm</span>
+            <span className="dim">{ready(t) ? `${t.key} · ${t.bpm} bpm` : t.artist}</span>
             <Badge t={t} />
           </button>
         ))}
+        {!tracks.length && (
+          <div className="empty shelf-empty">
+            <span className="empty-icon"><Icon name="music" size={20} /></span>
+            <b>No songs yet</b>
+            <span className="dim">Add one and it will live here.</span>
+          </div>
+        )}
       </div>
     </div>
   );
 }
 
-export function Library({ tracks, onOpen, onImport }: { tracks: Track[]; onOpen: (t: Track) => void; onImport: () => void }) {
+export function Library({ tracks, onOpen, onImport, onRemove }: {
+  tracks: Track[]; onOpen: (t: Track) => void; onImport: () => void; onRemove: (t: Track) => void;
+}) {
   const [q, setQ] = useState("");
   const [f, setF] = useState<"all" | "ready" | "busy">("all");
+  // Delete is a two-step gesture: the first click arms the button, the second removes.
+  const [armed, setArmed] = useState<number | null>(null);
+  const armTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(armTimer.current), []);
+  const arm = (id: number) => {
+    if (armed === id) { setArmed(null); onRemove(tracks.find((t) => t.id === id)!); return; }
+    setArmed(id);
+    window.clearTimeout(armTimer.current);
+    armTimer.current = window.setTimeout(() => setArmed(null), 3000);
+  };
   const query = q.trim().toLowerCase();
   const list = tracks.filter((t) =>
     `${t.title} ${t.artist} ${t.key}`.toLowerCase().includes(query) &&
@@ -142,7 +187,7 @@ export function Library({ tracks, onOpen, onImport }: { tracks: Track[]; onOpen:
         <div>
           <p className="eyebrow">Collection</p>
           <h1>Library</h1>
-          <p className="lede">{tracks.length} songs · {counts.ready} ready to practise</p>
+          <p className="lede">{tracks.length} song{tracks.length === 1 ? "" : "s"} · {counts.ready} ready to practise{counts.busy ? ` · ${counts.busy} in progress` : ""}</p>
         </div>
         <button className="btn btn-primary btn-lg" onClick={onImport}><Icon name="plus" size={15} />Add song</button>
       </div>
@@ -156,35 +201,47 @@ export function Library({ tracks, onOpen, onImport }: { tracks: Track[]; onOpen:
         <Segmented value={f} onChange={setF} label="Filter songs"
           options={(["all", "ready", "busy"] as const).map((k) => ({
             value: k,
-            label: <>{k === "all" ? "All" : k === "ready" ? "Ready" : "Analysing"}<em>{counts[k]}</em></>,
+            label: <>{k === "all" ? "All" : k === "ready" ? "Ready" : "In progress"}<em>{counts[k]}</em></>,
           }))} />
       </div>
 
       <div className="list-card">
         {list.map((t) => (
-          <button key={t.id} className="song-row" disabled={!ready(t)} onClick={() => onOpen(t)}>
-            <Cover t={t} size={52} />
-            <div className="row-meta">
-              <b>{t.title}</b>
-              <span>{t.artist} · {sourceLabel(t.source)}</span>
-            </div>
-            <div className="row-key"><b>{t.key}</b><span>{t.bpm ? `${t.bpm} bpm` : "Tempo pending"}</span></div>
-            <div className="row-status">
-              {ready(t) ? <span className="badge ok"><i />Ready</span> : (
-                <span className="row-progress">
-                  <span className="prog"><i style={{ transform: `scaleX(${t.progress / 100})` }} /></span>
-                  <em>{Math.floor(t.progress)}%</em>
-                </span>
-              )}
-              {ready(t) && <Icon name="chevronRight" size={15} />}
-            </div>
-          </button>
+          <div key={t.id} className="song-row-wrap">
+            <button className={`song-row ${ready(t) ? "" : "pending"}`} onClick={() => onOpen(t)} title={failed(t) ? t.error ?? "Analysis failed" : undefined}>
+              <Cover t={t} size={52} />
+              <div className="row-meta">
+                <b>{t.title}</b>
+                <span>{t.artist} · {sourceLabel(t.source)}</span>
+              </div>
+              <div className="row-key"><b>{keyLabel(t)}</b><span>{t.bpm ? `${t.bpm} bpm` : ready(t) ? "Tempo pending" : failed(t) ? "Tap to retry" : "Analysing"}</span></div>
+              <div className="row-status">
+                {ready(t) ? <span className="badge ok"><i />Ready</span> : failed(t) ? (
+                  <span className="badge fail"><i />{t.error === "Cancelled" ? "Cancelled" : "Failed"}</span>
+                ) : (
+                  <span className="row-progress">
+                    <span className="prog"><i style={{ transform: `scaleX(${Math.max(0.04, t.progress / 100)})` }} /></span>
+                    <Equalizer bars={4} />
+                    <em>{Math.floor(t.progress)}%</em>
+                  </span>
+                )}
+                {ready(t) && <Icon name="chevronRight" size={15} />}
+              </div>
+            </button>
+            {!t.demo && (
+              <button type="button" className={`icon-btn row-del ${armed === t.id ? "armed" : ""}`}
+                onClick={() => arm(t.id)} aria-label={armed === t.id ? `Confirm removing ${t.title}` : `Remove ${t.title}`}
+                title={armed === t.id ? "Click again to remove" : "Remove from library"}>
+                <Icon name={armed === t.id ? "check" : "trash"} size={14} />
+              </button>
+            )}
+          </div>
         ))}
         {!list.length && (
           <div className="empty">
-            <span className="empty-icon"><Icon name="search" size={20} /></span>
-            <b>No songs match</b>
-            <span className="dim">Try a different search or filter.</span>
+            <span className="empty-icon"><Icon name={tracks.length ? "search" : "music"} size={20} /></span>
+            <b>{tracks.length ? "No songs match" : "Your library is empty"}</b>
+            <span className="dim">{tracks.length ? "Try a different search or filter." : "Add a song to get started."}</span>
           </div>
         )}
       </div>
@@ -292,25 +349,43 @@ export function Settings() {
   );
 }
 
-export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (title: string, source: string, file?: File) => void }) {
+export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (songs: PendingSong[]) => void }) {
   const [url, setUrl] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
+  // Once files are accepted the sheet acknowledges them with a short animated
+  // "adding" state before handing over to the song, so the drop never feels ignored.
+  const [adding, setAdding] = useState<string[] | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  const handoff = useRef<number>(0);
+  // Escape is ignored while adding; read through a ref so this effect never
+  // re-runs on `adding` (its cleanup must not cancel the handoff timer).
+  const addingRef = useRef(adding);
+  addingRef.current = adding;
   const OK = /\.(mp3|wav|flac|ogg|m4a)$/i;
+  const clean = (name: string) => name.replace(OK, "").replace(/[_-]+/g, " ");
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !addingRef.current) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  useEffect(() => () => window.clearTimeout(handoff.current), []);
+
+  const submit = (songs: PendingSong[]) => {
+    if (!songs.length) return;
+    setErr("");
+    setAdding(songs.map((s) => s.file.name));
+    handoff.current = window.setTimeout(() => onAdd(songs), prefersReducedMotion() ? 0 : 650);
+  };
 
   const pick = (files: FileList | null) => {
-    if (!files) return;
-    const f = [...files].find((x) => OK.test(x.name));
-    if (!f) return setErr("Use MP3, WAV, FLAC, OGG or M4A files.");
-    onAdd(f.name.replace(OK, "").replace(/[_-]+/g, " "), "file", f);
+    if (!files?.length) return;
+    const ok = [...files].filter((x) => OK.test(x.name));
+    if (!ok.length) return setErr("Use MP3, WAV, FLAC, OGG or M4A files.");
+    if (ok.length < files.length) setErr(`${files.length - ok.length} file${files.length - ok.length === 1 ? "" : "s"} skipped — not a supported audio type.`);
+    submit(ok.map((f) => ({ title: clean(f.name), source: "file", file: f })));
   };
   // A direct link is downloaded here and analysed like a local file, so it
   // gets real results too. The host has to allow cross-origin requests.
@@ -330,7 +405,7 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
       if (!r.ok) throw new Error(`the server answered ${r.status}`);
       const blob = await r.blob();
       if (!blob.size) throw new Error("the file is empty");
-      onAdd(decoded.replace(OK, "").replace(/[_-]+/g, " "), "link", new File([blob], raw, { type: blob.type || "application/octet-stream" }));
+      submit([{ title: clean(decoded), source: "link", file: new File([blob], raw, { type: blob.type || "application/octet-stream" }) }]);
     } catch (e) {
       setErr(`Could not download that audio (${e instanceof Error ? e.message : e}). The host must allow cross-origin requests — save the file and add it locally instead.`);
     } finally {
@@ -338,25 +413,42 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
     }
   };
 
+  const name = adding?.length === 1 ? adding[0] : `${adding?.length ?? 0} songs`;
+
   return (
-    <div className="scrim" onMouseDown={onClose}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label="Add a song" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="scrim" onMouseDown={() => !adding && onClose()}>
+      <div className="sheet import-sheet" role="dialog" aria-modal="true" aria-label="Add a song" aria-busy={!!adding} onMouseDown={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <div className="sheet-title">
-            <span className="sheet-icon"><Icon name="music" size={19} /></span>
-            <div><h2>Add a song</h2><p>We’ll split stems, detect chords and map the form.</p></div>
+            <span className={`sheet-icon ${adding ? "is-adding" : ""}`}>
+              {adding ? <Equalizer bars={4} /> : <Icon name="music" size={19} />}
+            </span>
+            <div><h2>{adding ? "Adding to your library" : "Add a song"}</h2><p>{adding ? "Saved on this device — analysis starts next." : "Drop a file and we’ll find the chords, key and tempo."}</p></div>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={15} /></button>
+          {!adding && <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={15} /></button>}
         </div>
+        {adding ? (
+          <div className="adding" role="status" aria-live="polite">
+            <div className="adding-file">
+              <span className="adding-cover"><Equalizer bars={7} /></span>
+              <div className="adding-copy">
+                <b>{name}</b>
+                <span>Storing the audio in your library…</span>
+              </div>
+            </div>
+            <div className="indeterminate" aria-hidden="true"><i /></div>
+          </div>
+        ) : (
+        <>
         <div className={`drop ${drag ? "over" : ""}`}
           onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
           onDragLeave={() => setDrag(false)}
           onDrop={(e) => { e.preventDefault(); setDrag(false); pick(e.dataTransfer.files); }}>
           <span className="drop-icon"><Icon name="upload" size={21} /></span>
-          <b>Drop an audio file</b>
-          <span>MP3, WAV, FLAC, OGG or M4A — up to 8 GB RAM friendly</span>
-          <button className="btn btn-secondary" onClick={() => file.current?.click()}>Choose file</button>
-          <input ref={file} type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*" hidden onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+          <b>Drop audio files here</b>
+          <span>MP3, WAV, FLAC, OGG or M4A — one song or several at once</span>
+          <button className="btn btn-secondary" onClick={() => file.current?.click()}>Choose files</button>
+          <input ref={file} type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*" multiple hidden onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
         </div>
         <div className="or"><span>or paste a direct link</span></div>
         <div className="url-row">
@@ -370,6 +462,8 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
         </div>
         {err && <p className="err" role="alert"><Icon name="info" size={13} />{err}</p>}
         <p className="sheet-note">YouTube and Spotify links are left out because downloading from them breaks their terms. Direct audio links keep everything above board.</p>
+        </>
+        )}
       </div>
     </div>
   );

@@ -1,23 +1,26 @@
 import { useEffect, useRef } from "react";
 import type { Bar } from "./song";
-import { chordBass, chordRoot, chordTones } from "./theory";
+import { chordBass, chordRoot, chordTones, midiName } from "./theory";
+import { beatAtSecGrid, secAtBeatGrid, type NoteEvent } from "./analysis";
 import { clamp, fmt } from "./workbench";
 import { Icon } from "./ui";
 
 export type RollEvent = { start: number; end: number; name: string; bar: number; cell: number };
 
-const PPB = 10; // pixels per beat
-const ROW_H = 15;
-const RULER = 18;
-const GUTTER = 30; // pitch-label column
+const PPB = 11; // pixels per beat
+const ROW_H = 16;
+const RULER = 20;
+const GUTTER = 34; // pitch-label column
 const LO_M = 48; // C3 — bass octave
 const HI_M = 71; // B4 — chord octave
 const ROWS = HI_M - LO_M + 1;
+const BLACK_PC = new Set([1, 3, 6, 8, 10]);
 
-/* Piano roll built from the chord chart: every chord's tones are drawn as
-   sustained blocks. Full note transcription (Basic Pitch) is still pending,
-   so this is a harmonic view, not a performance capture. */
-export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }: {
+/* Piano roll: the chord chart's tones are drawn as a faint harmonic guide,
+   and — once the Basic Pitch step has run — the actually detected notes are
+   drawn on top as solid blocks, so you can see at a glance where the
+   transcription agrees with the chart. */
+export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, notes, noteShift = 0, beatTimes }: {
   events: RollEvent[];
   disp: (name: string) => string;
   pos: number;
@@ -25,6 +28,11 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
   bpm: number;
   onSeekBeat: (beat: number) => void;
   follow: boolean;
+  /** Basic Pitch transcription (song seconds); shifted by `noteShift` semitones to match the chart view. */
+  notes?: NoteEvent[] | null;
+  noteShift?: number;
+  /** Detected beat times (song seconds per beat) — maps note times onto the beat grid. */
+  beatTimes?: number[] | null;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
@@ -53,10 +61,26 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
   const curBeat = Math.floor(pos);
   const curName = events.find((e) => e.start <= pos && pos < e.end)?.name;
 
+  // Detected notes -> beat coordinates. `noteShift` transposes them the same
+  // way the chart does, so the two layers stay comparable.
+  const realNotes = notes?.length
+    ? notes
+        .map((n) => ({
+          b0: beatAtSecGrid(n.start, beatTimes, bpm),
+          b1: beatAtSecGrid(n.end, beatTimes, bpm),
+          midi: n.pitch + noteShift,
+          amp: n.amp,
+        }))
+        .filter((n) => n.b1 > n.b0 && n.midi >= LO_M && n.midi <= HI_M)
+    : [];
+
   return (
     <div className="roll" aria-label="Piano roll">
       <div className="roll-note">
-        <Icon name="info" size={12} />Harmonic view — blocks are the chord tones from the chart. Note-by-note transcription arrives with Basic Pitch.
+        <Icon name="info" size={12} />
+        {realNotes.length
+          ? "Green blocks are the notes Basic Pitch heard in the audio; faint blocks are the chord tones from the chart."
+          : "Chord tones from the chart — run the Notes step (Basic Pitch) in Analysis to overlay the performed notes."}
       </div>
       <div className="roll-scroll" ref={scrollRef}>
         <div className="roll-inner" style={{ width: innerW, height: innerH }}
@@ -68,14 +92,24 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
           onPointerUp={() => { scrubbing.current = false; }}
           onPointerLeave={() => { scrubbing.current = false; }}>
 
-          {/* pitch labels */}
+          {/* black-key row shading */}
           {Array.from({ length: ROWS }, (_, i) => {
             const m = LO_M + i;
-            const pc = m % 12;
+            return BLACK_PC.has(m % 12) ? (
+              <i key={m} className="roll-keydark" style={{ top: RULER + i * ROW_H, height: ROW_H }} />
+            ) : null;
+          })}
+
+          {/* pitch labels: every row shows its note name, C rows add the octave */}
+          {Array.from({ length: ROWS }, (_, i) => {
+            const m = LO_M + i;
+            const pc = ((m % 12) + 12) % 12;
+            const name = midiName(m);
             return (
               <span key={m} className={`roll-pc ${pc === 0 ? "c" : ""}`}
-                style={{ top: RULER + i * ROW_H + ROW_H / 2 }}>
-                {pc === 0 ? `C${Math.floor(m / 12 - 1)}` : ""}
+                style={{ top: RULER + i * ROW_H + ROW_H / 2 }}
+                title={name}>
+                {pc === 0 ? `C${Math.floor(m / 12 - 1)}` : name.slice(0, -1)}
               </span>
             );
           })}
@@ -87,19 +121,19 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
             ))}
           </div>
 
-          {/* bar grid lines */}
-          {Array.from({ length: Math.ceil(total / 4) }, (_, b) => (
-            <i key={b} className="roll-grid" style={{ left: xOf(b * 4) }} />
+          {/* beat grid lines (faint) + bar lines (strong) */}
+          {Array.from({ length: Math.ceil(total) }, (_, b) => (
+            <i key={b} className={`roll-gridbeat ${b % 4 === 0 ? "bar" : ""}`} style={{ left: xOf(b) }} />
           ))}
 
-          {/* chord tone blocks */}
+          {/* chord tone guide blocks (faint harmonic bed) */}
           {events.map((ev) => {
             const name = disp(ev.name);
             const pcs = chordTones(name);
             const root = chordRoot(name);
             const bass = chordBass(name);
             const hot = curBeat >= ev.start && curBeat < ev.end;
-            const w = Math.max(3, (ev.end - ev.start) * PPB - 1.5);
+            const w = Math.max(3, (ev.end - ev.start) * PPB - 2);
             const x = xOf(ev.start);
             const cells: { midi: number; cls: string }[] = [];
             pcs.forEach((pc) => {
@@ -108,10 +142,25 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
               if (pc === bass) cells.push({ midi: 48 + pc, cls: "basslow" });
             });
             return cells.map((c, i) => (
-              <div key={`${ev.start}-${i}`} className={`roll-block ${c.cls} ${hot ? "hot" : ""}`}
-                style={{ left: x, width: w, top: RULER + (HI_M - c.midi) * ROW_H + 1, height: ROW_H - 2 }}
+              <div key={`${ev.start}-${i}`} className={`roll-block chord ${c.cls} ${hot ? "hot" : ""}`}
+                style={{ left: x, width: w, top: RULER + (HI_M - c.midi) * ROW_H + 2, height: ROW_H - 4 }}
                 title={`${name} · bar ${ev.bar + 1}`} />
             ));
+          })}
+
+          {/* detected notes (Basic Pitch) */}
+          {realNotes.map((n, i) => {
+            const w = Math.max(3, (n.b1 - n.b0) * PPB - 1);
+            const hot = pos >= n.b0 && pos < n.b1;
+            return (
+              <div key={`n${i}`} className={`roll-block real ${hot ? "hot" : ""}`}
+                style={{
+                  left: xOf(n.b0), width: w,
+                  top: RULER + (HI_M - n.midi) * ROW_H + 1.5, height: ROW_H - 3,
+                  opacity: 0.55 + Math.min(0.45, n.amp * 0.45),
+                }}
+                title={`${midiName(n.midi)} · ${fmt(secAtBeatGrid(n.b0, beatTimes, bpm))}`} />
+            );
           })}
 
           {/* playhead */}
@@ -120,7 +169,7 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow }:
       </div>
       <div className="roll-foot">
         <span>{curName ? disp(curName) : "—"}</span>
-        <span>{fmt((pos * 60) / bpm)}</span>
+        <span>{realNotes.length ? `${realNotes.length} notes detected · ` : ""}{fmt((pos * 60) / bpm)}</span>
       </div>
     </div>
   );

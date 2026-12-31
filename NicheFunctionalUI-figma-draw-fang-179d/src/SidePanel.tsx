@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { StemId } from "./audio";
 import { PLAYLIST, SECTION_TONE, type Section } from "./song";
@@ -7,7 +7,9 @@ import { prettyCombo } from "./controls";
 import { Icon } from "./ui";
 import { StemMixer } from "./Dock";
 import { STEMS, type LeftTab, type NamedLoop, type StemState } from "./workbench";
-import { REAL_STEPS, type JobView, type RealStepId, type SongAnalysis } from "./analysis";
+import { REAL_STEPS, type RealStepId, type SongAnalysis } from "./analysis";
+import { importBusy, importPct, type ImportState, type ServerInfo } from "./importer";
+import { Equalizer } from "./Screens";
 
 type Props = {
   tab: LeftTab;
@@ -33,11 +35,16 @@ type Props = {
   onResizeStart?: (e: ReactPointerEvent) => void;
   editMode?: boolean;
   onHidePanel?: () => void;
-  serverOk: boolean | null;
-  job: JobView | null;
+  server: ServerInfo;
+  /** Live import state from the app-wide importer (null before this song's first run). */
+  imp: ImportState | null;
+  /** True while the song has no usable analysis yet (first import, or a retry). */
+  pending: boolean;
   analysis: SongAnalysis | null;
   audioState: "none" | "loading" | "ready" | "error";
-  onStartJob: (file: File, steps: RealStepId[]) => void;
+  /** The one import control: run the ticked steps on this song's audio. */
+  onRunSteps: (steps: RealStepId[]) => void;
+  onCancel?: () => void;
   onResetAnalysis?: () => void;
   commands: ControlCommand[];
   binds: KeyBinds;
@@ -55,8 +62,8 @@ const TAB_LABEL: Record<LeftTab, string> = {
 };
 
 export default function SidePanel(p: Props) {
-  const runningStep = p.job && p.job.state !== "done" && p.job.state !== "error"
-    ? REAL_STEPS.find((s) => p.job!.steps[s.id]?.state === "running")
+  const runningStep = p.imp && importBusy(p.imp)
+    ? REAL_STEPS.find((s) => p.imp!.steps[s.id]?.state === "running")
     : undefined;
   const badge =
     p.tab === "songs" ? `${PLAYLIST.length}`
@@ -64,10 +71,11 @@ export default function SidePanel(p: Props) {
         : p.tab === "sections" ? `${p.sections.length}`
           : p.tab === "mixer" ? (p.stemsReady ? "Ready" : `${Math.floor(p.stemsPct)}%`)
             : p.tab === "analysis"
-              ? p.serverOk === false ? "Offline"
-                : p.job?.state === "error" ? "Failed"
-                  : runningStep ? `${Math.floor(p.job?.steps[runningStep.id]?.pct ?? 0)}%`
-                    : p.analysis ? "Loaded" : "Idle"
+              ? p.server.ok === false ? "Offline"
+                : p.imp?.phase === "error" ? "Failed"
+                  : p.imp?.phase === "cancelled" ? "Cancelled"
+                    : runningStep ? `${importPct(p.imp)}%`
+                      : p.analysis ? "Loaded" : p.pending ? "Queued" : "Idle"
               : `${p.commands.length} actions`;
 
   const queued = PLAYLIST.filter((s) => s.title !== p.title);
@@ -198,86 +206,123 @@ export default function SidePanel(p: Props) {
   );
 }
 
-/* ---- real analysis job console ---- */
+/* ---- analysis console ----
+   One control imports: tick steps and run them on the song's own audio. The
+   old panel had a second file picker ("Choose audio…") next to "Run analysis",
+   which read as two import buttons and could silently swap the open song's
+   analysis for a different file's; picking files belongs to "Add song". */
 
 function AnalysisTab({ p }: { p: Props }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [steps, setSteps] = useState<RealStepId[]>(["demucs", "beats", "chords", "key"]);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const job = p.job;
-  const busy = !!job && job.state !== "done" && job.state !== "error";
-  const stepInfo = (id: RealStepId) => job?.steps[id];
+  const imp = p.imp;
+  const busy = importBusy(imp);
+  const failedRun = imp?.phase === "error" || imp?.phase === "cancelled";
+  // Explicit ticks override the defaults for the next run.
+  const [picked, setPicked] = useState<Partial<Record<RealStepId, boolean>>>({});
+  const stepInfo = (id: RealStepId) => imp?.steps[id];
+  const isDone = (id: RealStepId) =>
+    stepInfo(id)?.state === "done" || (id === "demucs" && !!p.analysis?.hasStems) || (id === "notes" && !!p.analysis?.notes);
+  const available = (id: RealStepId) => id === "beats" || id === "chords" || id === "key" || p.server.capabilities[id] !== false;
+  // Before the first analysis: the quick pass. After it: the optional passes
+  // this machine can run and that have not run yet.
+  const defaults: RealStepId[] = ((p.analysis ? ["demucs", "notes"] : ["beats", "chords", "key", "notes"]) as RealStepId[])
+    .filter((id) => !p.analysis || (!isDone(id) && available(id)));
+  const ticked = (id: RealStepId) => picked[id] ?? defaults.includes(id);
+  // Steps the server cannot run are never requested, so they never count here.
+  const selected = REAL_STEPS.filter((s) => ticked(s.id) && available(s.id)).map((s) => s.id);
+  const toggle = (id: RealStepId) => setPicked((s) => ({ ...s, [id]: !ticked(id) }));
 
-  const toggle = (id: RealStepId) =>
-    setSteps((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const tracked = REAL_STEPS.filter((s) => stepInfo(s.id));
+  const running = tracked.find((s) => stepInfo(s.id)!.state === "running");
+  const pct = importPct(imp);
+  const label = busy
+    ? "Analysing…"
+    : failedRun || (p.pending && !p.analysis)
+      ? "Retry analysis"
+      : p.analysis
+        ? selected.length ? `Run ${selected.length} step${selected.length === 1 ? "" : "s"}` : "Tick a step to run it"
+        : "Run analysis";
 
   return (
     <>
       <div className="side-block">
         <div className="field-label">Audio file</div>
-        <button type="button" className="btn btn-sm btn-wide" onClick={() => fileRef.current?.click()} disabled={busy}>
-          <Icon name="music" size={14} />{file ? file.name : "Choose audio…"}
-        </button>
-        <input ref={fileRef} type="file" accept="audio/*,.wav,.mp3,.flac,.ogg,.m4a" hidden
-          onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-        {p.serverOk === false && (
-          <p className="ana-warn"><Icon name="alert" size={12} />Analysis server offline — run <code>python analysis/server.py</code> in the project venv.</p>
-        )}
-        {p.serverOk === true && !p.analysis && !job && (
-          <p className="hint">Demucs stem separation is optional — untick it to analyse beats, chords and key on the mix only.</p>
-        )}
+        <div className="ana-file" title={p.analysis?.audioName}>
+          <span className="mini-cover"><Icon name="music" size={14} /></span>
+          <div><b>{p.analysis?.audioName ?? p.title}</b><em>{p.analysis ? `${p.analysis.bpm ? `${p.analysis.bpm} bpm` : "tempo pending"} · ${p.analysis.key ? `${p.analysis.key.key} ${p.analysis.key.mode}` : "key pending"}` : "Imported with this song"}</em></div>
+        </div>
+        {p.server.ok === false ? (
+          <p className="ana-warn"><Icon name="alert" size={12} />Analysis engine offline — it starts with the dev server. Songs you run are picked up as soon as it answers.</p>
+        ) : !p.analysis && !busy && !failedRun ? (
+          <p className="hint">New songs are analysed automatically. Tick extra steps (stem splitting for the mixer, note transcription for the piano roll) and run them here — they add to this song's results.</p>
+        ) : null}
       </div>
+
+      {busy && (
+        <div className="side-block ana-progress-block">
+          <div className="field-label">{imp?.phase === "waiting" ? "Waiting for the engine" : imp?.phase === "uploading" ? "Sending audio" : "Analysing…"}</div>
+          <div className="ana-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+            <i style={{ transform: `scaleX(${Math.max(0.03, pct / 100)})` }} />
+          </div>
+          <div className="ana-progress-meta">
+            <span>{running ? <><Equalizer bars={3} /> {running.label}</> : imp?.phase === "analysing" ? "Starting…" : "Queued"}</span>
+            <span>{pct}%</span>
+          </div>
+          {running && <p className="hint">{running.hint}</p>}
+        </div>
+      )}
 
       <div className="side-block">
         <div className="field-label">Steps</div>
         <div className="ana-steps">
           {REAL_STEPS.map((s) => {
             const info = stepInfo(s.id);
-            const on = steps.includes(s.id);
+            const done = isDone(s.id);
+            const state = (info?.state ?? (done ? "done" : "")) as string;
+            const on = ticked(s.id);
+            const can = available(s.id);
             return (
-              <label key={s.id} className={`ana-step ${info?.state === "done" ? "ok" : info?.state === "failed" ? "fail" : info?.state === "running" ? "run" : ""}`}>
-                <input type="checkbox" checked={on} disabled={busy || (!!info && info.state !== "queued" && info.state !== "failed")}
-                  onChange={() => toggle(s.id)} />
-                <span className="ana-step-name">{s.label}<em>{s.tool}{s.optional ? " · optional" : ""}</em></span>
+              <label key={s.id} className={`ana-step ${state === "done" ? "ok" : state === "failed" ? "fail" : state === "running" ? "run" : ""} ${can ? "" : "off"}`}
+                title={state === "running" ? undefined : can ? s.hint : `${s.tool} is not installed on this machine`}>
+                <input type="checkbox" checked={on && can} disabled={busy || !can || (!!p.analysis && done)} onChange={() => toggle(s.id)} />
+                <span className="ana-step-name">{s.label}<em>{s.tool}{s.optional ? " · optional" : ""}{can ? "" : " · not installed"}</em></span>
                 <span className="ana-step-state">
-                  {info?.state === "done" ? `${info.seconds?.toFixed(0)}s`
-                    : info?.state === "failed" ? "Failed"
-                      : info?.state === "running" ? `${Math.floor(info.pct ?? 0)}%`
-                        : info?.state === "queued" ? "Queued" : ""}
+                  {state === "done" ? info?.seconds !== undefined ? `${Math.round(info.seconds)}s` : "Done"
+                    : state === "failed" ? "Skipped"
+                      : state === "running" ? <><Equalizer bars={3} /> {Math.floor(info?.pct ?? 0)}%</>
+                        : state === "cancelled" ? "Cancelled" : can ? "" : "—"}
                 </span>
+                {state === "running" && <span className="ana-step-bar" aria-hidden="true"><i style={{ transform: `scaleX(${Math.max(0.03, (info?.pct ?? 0) / 100)})` }} /></span>}
               </label>
             );
           })}
         </div>
         <div className="side-actions">
           <button type="button" className="btn btn-sm btn-accent-soft btn-wide"
-            disabled={!file || p.serverOk !== true || busy || !steps.length}
-            onClick={() => file && p.onStartJob(file, steps)}>
-            <Icon name="play" size={14} />{busy ? "Analysing…" : "Run analysis"}
+            disabled={busy || !selected.length} onClick={() => p.onRunSteps(selected)}>
+            <Icon name={failedRun ? "restart" : busy ? "pulse" : "play"} size={14} />{label}
           </button>
+          {busy && p.onCancel && (
+            <button type="button" className="btn btn-sm" onClick={p.onCancel}><Icon name="x" size={14} />Cancel</button>
+          )}
         </div>
-        {job?.state === "error" && <p className="ana-warn"><Icon name="alert" size={12} />{job.error}</p>}
+        {failedRun && <p className="ana-warn"><Icon name="alert" size={12} />{imp?.error}</p>}
         {p.audioState === "loading" && <p className="hint">Loading audio into the player…</p>}
         {p.audioState === "error" && <p className="ana-warn"><Icon name="alert" size={12} />Could not decode the audio file.</p>}
+
         {p.analysis && (
           <p className="ana-done"><Icon name="check" size={12} />
-            Loaded <b>{p.analysis.audioName}</b>
-            {p.analysis.bpm ? ` · ${p.analysis.bpm} bpm` : ""}
+            {p.analysis.bpm ? `${p.analysis.bpm} bpm` : "Tempo pending"}
             {p.analysis.key ? ` · ${p.analysis.key.key} ${p.analysis.key.mode}` : ""}
             {p.analysis.hasStems ? " · stems ready" : ""}
+            {p.analysis.notes ? ` · ${p.analysis.notes.length} notes` : ""}
           </p>
-        )}
-        {p.analysis && p.onResetAnalysis && (
-          <button type="button" className="btn btn-sm btn-wide" onClick={p.onResetAnalysis} disabled={busy}>
-            <Icon name="back" size={14} />Back to demo chart
-          </button>
         )}
       </div>
 
-      {job && job.log.length > 0 && (
+      {imp && imp.log.length > 0 && (
         <div className="side-block">
           <div className="field-label">Log</div>
-          <pre className="ana-log">{job.log.slice(-30).join("\n")}</pre>
+          <pre className="ana-log">{imp.log.slice(-30).join("\n")}</pre>
         </div>
       )}
     </>

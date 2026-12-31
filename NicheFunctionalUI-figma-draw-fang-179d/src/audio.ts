@@ -1,4 +1,4 @@
-import { midiFreq } from "./theory";
+import { chordBass, chordTones, midiFreq } from "./theory";
 
 export type StemId = "drums" | "bass" | "guitar" | "keys" | "vocals" | "other";
 
@@ -127,6 +127,19 @@ export class Engine {
     g.gain.value = 0.5;
     g.connect(this.master);
     this.tone(g, midi, 0.9, "triangle", 0.35);
+  }
+
+  /** Preview any chord symbol — chord tones plus the bass note. Used by chord
+      charts for instruments that have no strum (piano, bass, ukulele). */
+  playChord(name: string) {
+    this.init();
+    const pcs = chordTones(name);
+    if (!pcs.length) return;
+    const g = this.ctx!.createGain();
+    g.gain.value = 0.7;
+    g.connect(this.master);
+    pcs.forEach((pc, i) => this.tone(g, 60 + pc, 1.6, "triangle", 0.15, i * 0.03));
+    this.tone(g, 48 + chordBass(name), 1.9, "sine", 0.2);
   }
 
   /** Strum a guitar chord voicing (low E → high e fret array, -1 = muted). */

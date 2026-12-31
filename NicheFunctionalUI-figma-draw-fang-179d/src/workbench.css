@@ -660,9 +660,11 @@ textarea:focus-visible,
 .bar-cd-btn:hover { background: var(--surface-3); border-color: var(--hairline-2); transform: scale(1.05); }
 .bar-cd-btn.hot { background: var(--blue-soft); border-color: color-mix(in srgb, var(--blue) 45%, transparent); color: var(--text); }
 .bar-cd .cd, .bar-cd.cd { width: min(var(--cd-size, 64px), 60cqw); height: auto; }
-.bar-cd .pkb, .bar-cd.pkb { width: min(var(--cd-size, 64px), 60cqw); height: auto; }
+/* The piano keyboard is ~1.57:1 (one octave), so it takes ~2.3x the guitar
+   diagram's width to match its height. Same height, same slot. */
+.bar-cd .pkb, .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 48cqw); height: auto; }
 .bar-cd-split .cd, .bar-cd-split.cd { width: min(calc(var(--cd-size, 64px) * 0.78), 46cqw); height: auto; }
-.bar-cd-split .pkb, .bar-cd-split.pkb { width: min(calc(var(--cd-size, 64px) * 0.78), 46cqw); height: auto; }
+.bar-cd-split .pkb, .bar-cd-split.pkb { width: min(calc(var(--cd-size, 64px) * 1.5), 46cqw); height: auto; }
 .bar-cd { flex: none; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; }
 .cell { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; padding: 8px 0 7px; }
 .cell-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
@@ -751,6 +753,7 @@ textarea:focus-visible,
   .chord { max-width: 100%; }
   .bar-body > .bar-cd .cd, .bar-body > .bar-cd.cd,
   .bar-body > .bar-cd .pkb, .bar-body > .bar-cd.pkb { width: min(var(--cd-size, 64px), 52cqw); }
+  .bar-body > .bar-cd .pkb, .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 72cqw); }
 }
 @container (max-width: 250px) {
   .bar-card.multi .chord { font-size: calc(clamp(16px, 8.5cqw, 27px) * var(--chord-scale, 1)); }
@@ -782,6 +785,8 @@ textarea:focus-visible,
 .bar-cd .cd-active, .bar-cd .pkb.cd-active { animation: diagram-pop 0.36s var(--ease-spring) both; transform-origin: center; }
 @keyframes diagram-pop { from { opacity: 0.3; transform: translateY(4px) scale(0.9); } to { opacity: 1; transform: none; } }
 .cd-fretno { fill: currentColor; font-family: var(--mono); font-size: 5px; opacity: 0.72; }
+.cd-stringname { fill: currentColor; font-family: var(--mono); font-size: 5.4px; opacity: 0.62; }
+.cd:focus-visible, .pkb:focus-visible, .fbd:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
 
 /* ---------- dock ---------- */
 .dock { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--panel-bg); border-top: 1px solid var(--hairline); animation: dock-in 0.32s var(--ease-out) both; }
@@ -848,7 +853,8 @@ textarea:focus-visible,
 .inspector .tempo-top b { font-size: 24px; }
 .inspector .stepper output { font-size: 18px; }
 .inspector .insp-diagram { min-height: 48px; padding: 2px 0; }
-.inspector .insp-cd .cd, .inspector .insp-cd .pkb { width: 92px; }
+.inspector .insp-cd .cd { width: 92px; }
+.inspector .insp-cd .pkb, .inspector .insp-cd.pkb { width: 176px; }
 .inspector .insp-chord-name { font-size: 24px; }
 .insp-actions { display: grid; grid-template-columns: 1fr; gap: 5px; }
 .insp-actions .btn { width: 100%; justify-content: center; height: 27px; font-size: 11px; }
@@ -1177,16 +1183,23 @@ textarea:focus-visible,
 .roll-note, .lyrics-note { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 10px; color: var(--text-3); border-bottom: 1px solid var(--hairline); }
 .roll-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .roll-inner { position: relative; }
-.roll-pc { position: absolute; left: 6px; transform: translateY(-50%); font-size: 8.5px; color: var(--text-3); pointer-events: none; }
-.roll-pc.c { color: var(--text-2); }
-.roll-ruler { position: absolute; left: 0; right: 0; top: 0; height: 18px; border-bottom: 1px solid var(--hairline); }
-.roll-barno { position: absolute; top: 3px; font-size: 9px; color: var(--text-3); }
-.roll-grid { position: absolute; top: 18px; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.05); pointer-events: none; }
-.roll-block { position: absolute; border-radius: var(--r-xs); background: color-mix(in srgb, var(--blue) 30%, transparent); border: 1px solid color-mix(in srgb, var(--blue) 45%, transparent); pointer-events: none; }
-.roll-block.root { background: color-mix(in srgb, var(--blue) 55%, transparent); border-color: var(--blue); }
-.roll-block.bass { background: color-mix(in srgb, var(--teal) 32%, transparent); border-color: color-mix(in srgb, var(--teal) 45%, transparent); }
-.roll-block.basslow { background: color-mix(in srgb, var(--teal) 20%, transparent); border-color: color-mix(in srgb, var(--teal) 30%, transparent); }
-.roll-block.hot { filter: brightness(1.5); }
+.roll-keydark { position: absolute; left: 0; right: 0; background: rgba(255, 255, 255, 0.028); pointer-events: none; }
+.roll-pc { position: absolute; left: 5px; transform: translateY(-50%); font-family: var(--mono); font-size: 8px; letter-spacing: -0.02em; color: var(--text-3); pointer-events: none; }
+.roll-pc.c { color: var(--text); font-weight: 600; }
+.roll-ruler { position: absolute; left: 0; right: 0; top: 0; height: 20px; border-bottom: 1px solid var(--hairline); }
+.roll-barno { position: absolute; top: 4px; font-size: 9px; color: var(--text-3); }
+.roll-gridbeat { position: absolute; top: 20px; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.045); pointer-events: none; }
+.roll-gridbeat.bar { background: rgba(255, 255, 255, 0.1); }
+/* Chord-tone guide: a faint harmonic bed under the detected notes. */
+.roll-block { position: absolute; border-radius: 3px; pointer-events: none; }
+.roll-block.chord { background: color-mix(in srgb, var(--blue) 15%, transparent); border: 1px solid color-mix(in srgb, var(--blue) 24%, transparent); }
+.roll-block.chord.root { background: color-mix(in srgb, var(--blue) 30%, transparent); border-color: color-mix(in srgb, var(--blue) 45%, transparent); }
+.roll-block.chord.bass { background: color-mix(in srgb, var(--teal) 16%, transparent); border-color: color-mix(in srgb, var(--teal) 28%, transparent); }
+.roll-block.chord.basslow { background: color-mix(in srgb, var(--teal) 9%, transparent); border-color: color-mix(in srgb, var(--teal) 16%, transparent); }
+.roll-block.chord.hot { filter: brightness(1.7); }
+/* Basic Pitch notes: solid-ish blocks that read as the performed part. */
+.roll-block.real { background: color-mix(in srgb, var(--green) 42%, transparent); border: 1px solid color-mix(in srgb, var(--green) 68%, transparent); border-radius: 2.5px; }
+.roll-block.real.hot { filter: brightness(1.5) saturate(1.25); }
 .roll-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3); pointer-events: none; z-index: 2; }
 .roll-head::before { content: ""; position: absolute; left: -3px; top: 0; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
 .roll-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 28px; padding: 0 14px; border-top: 1px solid var(--hairline); font-size: 11.5px; font-weight: 600; color: var(--text-2); }
@@ -1265,26 +1278,42 @@ textarea:focus-visible,
 .preset-del { width: 30px; height: 30px; flex: none; }
 
 /* ---------- instrument diagrams ---------- */
-.pkb { display: block; overflow: visible; }
-.pkb-w { fill: #e9e9ee; stroke: rgba(0, 0, 0, 0.28); stroke-width: 0.5; }
-.pkb-w.hot { fill: var(--blue-hi); stroke: rgba(0, 0, 0, 0.2); }
+/* Piano: one octave framed like a keyboard unit. White keys are a cool grey
+   and black keys near-black in every theme; lit keys take the accent and the
+   bass key takes the loop colour. Colours come from CSS variables so the
+   diagram adapts live to any theme & accent, like the guitar diagrams. */
+.pkb { display: block; overflow: visible; width: 100%; height: auto; }
+.pkb-frame { fill: #0b0b0e; stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
+.pkb-w { fill: #e2e2e9; stroke: rgba(0, 0, 0, 0.34); stroke-width: 0.6; }
+.pkb-w.hot { fill: var(--blue-hi); stroke: rgba(0, 0, 0, 0.22); }
 .pkb-w.bass { fill: var(--orange); stroke: rgba(0, 0, 0, 0.25); }
-.pkb-b { fill: #17171a; stroke: rgba(255, 255, 255, 0.22); stroke-width: 0.5; }
-.pkb-b.hot { fill: var(--blue); }
-.pkb-b.bass { fill: var(--orange); }
-.pkb-n { font-size: 7.5px; font-weight: 600; fill: var(--text-2); }
+.pkb-b { fill: #141418; stroke: rgba(255, 255, 255, 0.16); stroke-width: 0.6; }
+.pkb-b.hot { fill: var(--blue); stroke: rgba(0, 0, 0, 0.3); }
+.pkb-b.bass { fill: var(--orange); stroke: rgba(0, 0, 0, 0.3); }
+.pkb-n { font-size: 10px; font-weight: 700; letter-spacing: -0.02em; fill: #f2f8ff; }
+.pkb-nb { font-size: 8px; font-weight: 700; letter-spacing: -0.02em; fill: #fff; }
 .pkb-n.bass, .pkb-nb.bass { fill: #1a1205; }
-.pkb-nb { font-size: 6.5px; font-weight: 600; fill: var(--text-2); }
+/* The playing chord's keys glow like the guitar dots — an instant swap, no
+   transition, so the highlight lands on the beat. */
+.pkb.cd-active .pkb-w.hot, .pkb.cd-active .pkb-b.hot { filter: drop-shadow(0 0 2.5px var(--blue)) drop-shadow(0 0 5px color-mix(in srgb, var(--blue) 70%, transparent)); }
+.pkb.cd-active .pkb-w.bass, .pkb.cd-active .pkb-b.bass { filter: drop-shadow(0 0 3px color-mix(in srgb, var(--orange) 80%, transparent)); }
 .fbd-label { font-size: 6px; font-weight: 600; fill: var(--text-3); }
 .cd-bassdot { fill: var(--orange); }
 .now-cd { flex: none; width: 56px; align-self: center; }
-.now-cd .cd, .now-cd .pkb { width: 56px; height: auto; display: block; }
-.cc-diagram .cd, .cc-diagram .pkb { width: 74px; height: auto; display: block; margin: 0 auto; }
+.now-cd .cd, .now-cd .pkb, .now-cd.pkb { width: 56px; height: auto; display: block; }
+.now-cd .pkb, .now-cd.pkb { width: 88px; }
+.cc-diagram .cd, .cc-diagram .pkb, .cc-diagram.pkb { width: 74px; height: auto; display: block; margin: 0 auto; }
+.cc-diagram .pkb, .cc-diagram.pkb { width: min(136px, 100%); }
 @container (min-width: 251px) {
   .bar-cd .cd, .bar-cd.cd, .bar-cd .pkb, .bar-cd.pkb { width: calc(var(--cd-size, 64px) * 1.3); }
+  .bar-cd .pkb, .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 48cqw); }
 }
+/* Split-bar diagrams live inside a chord cell, so re-assert their smaller
+   width after the container rule above (they carry .bar-cd too). */
+.bar-cd.bar-cd-split .pkb, .bar-cd-split.pkb { width: min(calc(var(--cd-size, 64px) * 1.5), 46cqw); }
 .insp-diagram { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 4px 0 2px; }
-.insp-cd .cd, .insp-cd .pkb { width: 104px; height: auto; display: block; }
+.insp-cd .cd, .insp-cd .pkb, .insp-cd.pkb { width: 104px; height: auto; display: block; }
+.insp-cd .pkb, .insp-cd.pkb { width: 176px; }
 .insp-chord-name { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; color: var(--blue-hi); animation: chord-in 0.25s var(--ease-out) both; }
 
 /* ---------- real analysis panel ---------- */
@@ -1306,6 +1335,29 @@ textarea:focus-visible,
 .ana-done svg { color: var(--green); flex: none; }
 .ana-done b { color: var(--text); font-weight: 600; }
 .ana-log { margin: 8px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto; border-radius: var(--r-sm); background: var(--surface-1); border: 1px solid var(--hairline); font-size: 10.5px; line-height: 1.55; color: var(--text-3); white-space: pre-wrap; word-break: break-word; }
+.ana-progress-block { display: flex; flex-direction: column; gap: 6px; }
+.ana-progress { height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.ana-progress i { display: block; height: 100%; border-radius: inherit; background: var(--blue); transform-origin: left center; transition: transform 0.3s var(--ease); }
+.ana-progress-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-3); }
+.ana-progress-meta span:last-child { font-variant-numeric: tabular-nums; color: var(--text-2); font-weight: 600; }
+.ana-extra { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+
+/* chord verification badge (Basic Pitch match) */
+.cc-verify { display: inline-flex; align-items: center; margin-top: 2px; padding: 1px 7px; border-radius: 999px; font-size: 9.5px; font-weight: 600; letter-spacing: 0.01em; }
+.cc-verify.full { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+.cc-verify.ok { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue-hi); }
+.cc-verify.low { background: color-mix(in srgb, var(--orange) 15%, transparent); color: var(--orange); }
+
+/* import/analysis banner above the centre tabs */
+.import-banner {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  margin: 0 14px 8px; padding: 7px 12px; border-radius: var(--r-sm);
+  background: var(--blue-soft); border: 1px solid rgba(10, 132, 255, 0.35);
+  color: var(--text-2); font-size: 11.5px; line-height: 1.4;
+}
+.import-banner svg { flex: none; color: var(--blue-hi); animation: import-pulse 1.4s ease-in-out infinite; }
+.import-banner b { color: var(--text); font-weight: 600; }
+@keyframes import-pulse { 50% { opacity: 0.4; } }
 
 /* ---------- timeline waveform ---------- */
 
@@ -1364,7 +1416,8 @@ textarea:focus-visible,
 /* ---------- compact transport/timeline, larger chart ---------- */
 .wb .transport-wrap { padding-top: 6px; padding-bottom: 4px; }
 .wb .play-btn { width: 34px; height: 34px; }
-.wb .now-cd, .wb .now-cd .cd, .wb .now-cd .pkb { width: 42px; }
+.wb .now-cd, .wb .now-cd .cd, .wb .now-cd .pkb, .wb .now-cd.pkb { width: 42px; }
+.wb .now-cd .pkb, .wb .now-cd.pkb { width: 88px; }
 .wb .timeline-dock { --timeline-h: 108px; margin-bottom: 4px; }
 .wb .sb-scroll { height: 80px; }
 .wb .player-controls { max-height: 168px; overflow-y: auto; }
@@ -1379,6 +1432,7 @@ textarea:focus-visible,
 .wb .bar-card .chord.now-nashville-only { font-size: calc(clamp(16px, 16cqw, 32px) * var(--chord-scale, 1)); }
 .wb .bar-body > .bar-cd .cd, .wb .bar-body > .bar-cd.cd,
 .wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 1.3), 52cqw); }
+.wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 48cqw); }
 .wb .bar-beats i.on { transform: scaleY(1.9); }
 
 /* ---------- chord changes are a plain highlight swap ----------
@@ -1398,5 +1452,11 @@ textarea:focus-visible,
 .wb .bar-card.multi .bar-body { gap: 2px; }
 .wb .bar-card.multi .bar-body > .bar-cd .cd, .wb .bar-card.multi .bar-body > .bar-cd.cd,
 .wb .bar-card.multi .bar-body > .bar-cd .pkb, .wb .bar-card.multi .bar-body > .bar-cd.pkb { width: min(50px, 52cqw); }
+.wb .bar-card.multi .bar-body > .bar-cd .pkb, .wb .bar-card.multi .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 1.5), 46cqw); }
+.wb .bar-cd-split.pkb, .wb .bar-cd-split .pkb { width: min(calc(var(--cd-size, 64px) * 1.5), 46cqw); }
+/* Narrow cards stack the diagram under the chord name, where it can be wider. */
+@container (max-width: 250px) {
+  .wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 72cqw); }
+}
 /* narrow cards have no room for two diagrams */
 @container (max-width: 210px) { .wb .bar-card.multi .bar-cd { display: none; } }

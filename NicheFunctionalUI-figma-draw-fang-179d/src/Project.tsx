@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { loadSettings, prefersReducedMotion, saveSettings } from "./settings";
 import { applyCustomizationToRoot, loadCustomization, saveCustomization, type UiCustomization } from "./customize";
-import type { Track } from "./Screens";
+import { db, useTrack, type Track } from "./db";
+import { analyseTrack, cancelTrack, importBusy as importInProgress, retryTrack, useImportState, useServerInfo } from "./importer";
+import ImportStage from "./ImportStage";
 import { Engine, type StemId } from "./audio";
 import { StretchEngine } from "./stretch";
 import * as Tone from "tone";
@@ -26,9 +28,10 @@ import {
   type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
-  addSteps, getJob, health, loadResults, REAL_STEPS, startJob,
-  type JobView, type RealStepId, type SongAnalysis,
+  chordMatch, REAL_STEPS, secAtBeatGrid,
+  type NoteEvent, type RealStepId, type SongAnalysis,
 } from "./analysis";
+import { buildChartMidi, downloadBlob } from "./midi";
 import SidePanel from "./SidePanel";
 import Dock, { type LogEntry } from "./Dock";
 import SeekBar from "./SeekBar";
@@ -141,11 +144,18 @@ const loadNamedLoops = (key: string): NamedLoop[] | null => {
   return Array.isArray(p) && p.every((n) => n && typeof n.name === "string" && Number.isFinite(n.a) && Number.isFinite(n.b)) ? p : null;
 };
 
-export default function Project({ track, backLabel = "Back", onBack, start, onAnalysed }: {
-  track: Track; backLabel?: string; onBack: () => void; start?: Start;
-  /** Called once analysis has a key and tempo, so the library can show them. */
-  onAnalysed?: (info: { key: string; bpm: number }) => void;
+export default function Project({ trackId, initial, backLabel = "Back", onBack, start, onRemove }: {
+  trackId: number;
+  /** The track as it was when opened — seeds the first render before the live record arrives. */
+  initial: Track; backLabel?: string; onBack: () => void; start?: Start;
+  /** Remove this song from the library (offered when its analysis cannot be retried). */
+  onRemove?: () => void;
 }) {
+  // The live track record: analysis, progress and practice state arrive from
+  // the app-wide importer through Dexie, whichever screen is open.
+  const track = useTrack(trackId) ?? initial;
+  const imp = useImportState(trackId);
+  const server = useServerInfo();
   const title = track.title;
   const artist = track.artist;
   const [prefs, setPrefs] = useState(loadSettings);
@@ -169,7 +179,12 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   // ---- song & edit history
   const cKey = chartKey(title);
   const lKey = loopsKey(title);
-  const [bars, setBars] = useState<Bar[]>(() => loadChart(cKey, track.demo ? SONG.bars : blankBars()));
+  const [bars, setBars] = useState<Bar[]>(() => {
+    // An analysed song reopens on the chart the analysis produced (with any edits).
+    const sa = track.analysis;
+    if (sa?.bars?.length) return loadChart(chartKey(`file:${sa.audioName}:${sa.jobId}`), sa.bars);
+    return loadChart(cKey, track.demo ? SONG.bars : blankBars());
+  });
   const total = bars.length * 4;
   const [past, setPast] = useState<Bar[][]>([]);
   const [future, setFuture] = useState<Bar[][]>([]);
@@ -181,24 +196,28 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState(startBar * 4);
   const [countIn, setCountIn] = useState(0);
-  const [speed, setSpeed] = useState(start?.speed ?? 100);
-  const [semis, setSemis] = useState(0);
-  const [capo, setCapo] = useState(0);
-  const [simple, setSimple] = useState(false);
-  const [metro, setMetro] = useState(false);
+  // Where the player was left last time (speed, transpose, loop…) is restored
+  // unless the song was opened with an explicit start (e.g. "Resume loop").
+  const saved = track.practice ?? null;
+  const [speed, setSpeed] = useState(start?.speed ?? saved?.speed ?? 100);
+  const [semis, setSemis] = useState(saved?.semis ?? 0);
+  const [capo, setCapo] = useState(saved?.capo ?? 0);
+  const [simple, setSimple] = useState(saved?.simple ?? false);
+  const [metro, setMetro] = useState(saved?.metro ?? false);
   const [countOn, setCountOn] = useState(prefs.countIn);
   const [midiPlayback, setMidiPlayback] = useState(prefs.midiPlayback);
   const [sheetOpen, setSheetOpen] = useState(false);
 
-  // ---- loops
-  const [loop, setLoop] = useState<{ a: number; b: number } | null>(start?.loop ?? { a: 12, b: 19 });
-  const [loopOn, setLoopOn] = useState(!!start?.loop);
+  // ---- loops. Only the bundled demo starts with a placeholder range; an
+  // imported song gets one when the user draws it (or when it was saved).
+  const [loop, setLoop] = useState<{ a: number; b: number } | null>(start?.loop ?? saved?.loop ?? (track.demo ? { a: 12, b: 19 } : null));
+  const [loopOn, setLoopOn] = useState(!!start?.loop || (!!saved?.loop && saved.loopOn));
   const [ramp, setRamp] = useState<Ramp>({ on: false, step: 5, max: 100 });
   const [repeats, setRepeats] = useState(0);
-  const [named, setNamed] = useState<NamedLoop[]>(() => loadNamedLoops(lKey) ?? [
+  const [named, setNamed] = useState<NamedLoop[]>(() => loadNamedLoops(lKey) ?? (track.demo ? [
     { id: 1, name: "Chorus", a: 12, b: 19 },
     { id: 2, name: "Verse 1 turnaround", a: 10, b: 11 },
-  ]);
+  ] : []));
   const [loopName, setLoopName] = useState("");
 
   const compact = useMediaQuery("(max-width: 1000px)");
@@ -271,13 +290,16 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   const [stems, setStems] = useState<StemState>(STEM_DEFAULTS);
 
   // ---- analysis event log (bottom dock)
-  const [log, setLog] = useState<LogEntry[]>([{ t: 0, msg: "Project opened — analysis pipeline queued", kind: "info" }]);
+  const [log, setLog] = useState<LogEntry[]>(() => [{
+    t: 0,
+    msg: track.analysis ? `Loaded ${track.analysis.audioName} from your library` : track.demo ? "Project opened — demo chart" : "Project opened — analysis queued",
+    kind: "info",
+  }]);
   const t0Ref = useRef(Date.now());
 
-  // ---- real analysis (local Python pipeline via analysis/server.py)
-  const [serverOk, setServerOk] = useState<boolean | null>(null);
-  const [job, setJob] = useState<JobView | null>(null);
-  const [analysis, setAnalysis] = useState<SongAnalysis | null>(null);
+  // ---- real analysis. The results live on the track record (written by the
+  // importer); this screen only loads the audio for the player.
+  const analysis: SongAnalysis | null = track.analysis ?? null;
   const [audioState, setAudioState] = useState<"none" | "loading" | "ready" | "error">("none");
   const [wave, setWave] = useState<number[] | null>(null);
   const [keyMode, setKeyMode] = useState<"major" | "minor">("major");
@@ -329,6 +351,37 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     });
     return out;
   }, [events, disp]);
+
+  // Basic Pitch chord verification: for every chord in the chart, what fraction
+  // of its pitch classes were actually heard while it played? Averaged over
+  // every occurrence, keyed by the displayed (sounding) chord name.
+  const verifyScores = useMemo(() => {
+    const out: Record<string, number> = {};
+    const notes: NoteEvent[] | null | undefined = analysis?.notes;
+    const grid = analysis?.beats;
+    if (!notes?.length || !grid?.length) return out;
+    const bpmF = analysis?.bpm ?? SONG.bpm;
+    const acc = new Map<string, { sum: number; n: number }>();
+    bars.forEach((b, bi) =>
+      b.cells.forEach((c, ci) => {
+        const next = b.cells[ci + 1];
+        const s0 = bi * 4 + c.beat;
+        const s1 = next ? bi * 4 + next.beat : (bi + 1) * 4;
+        // Score the *detected* chord against the *detected* notes (neither is
+        // transposed), but key the result by the displayed name so the chart
+        // lookup matches.
+        const score = chordMatch(notes, c.name, secAtBeatGrid(s0, grid, bpmF), secAtBeatGrid(s1, grid, bpmF));
+        if (score === null) return;
+        const name = disp(c.name);
+        const a = acc.get(name) ?? { sum: 0, n: 0 };
+        a.sum += score;
+        a.n += 1;
+        acc.set(name, a);
+      }),
+    );
+    acc.forEach((a, name) => { out[name] = a.sum / a.n; });
+    return out;
+  }, [bars, analysis, disp]); // eslint-disable-line react-hooks/exhaustive-deps
   const anySolo = Object.values(stems).some((s) => s.solo);
   const gainOf = (id: StemId) => {
     const s = stems[id];
@@ -336,9 +389,16 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   };
   const syncGains = () => (Object.keys(stems) as StemId[]).forEach((id) => engine.setStem(id, gainOf(id)));
 
+  // A song with no analysis yet is still being imported: the centre pane shows
+  // the import stage instead of a chart, play is locked, and nothing sounds —
+  // no clicks, no synth backing, no half-loaded song. Extra passes on an
+  // analysed song (stems, notes) never count: playback keeps working.
+  const pending = !track.demo && !analysis;
+  const importBusy = pending;
+
   // ---- live mirrors for imperative / long-lived handlers
   const live = useRef({} as any);
-  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null };
+  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null, importBusy, synthetic: !analysis };
   const posRef = useRef(startBar * 4);
 
   const countRef = useRef({ n: 0, acc: 0, active: false, t0: 0, spb: 0.5, shown: 0 });
@@ -411,11 +471,6 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     });
   }, [ui.stretchQuality]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Re-check the analysis server whenever its panel is opened.
-  useEffect(() => {
-    if (leftTab === "analysis") health().then(setServerOk);
-  }, [leftTab]);
-
   useEffect(() => () => { engine.dispose(); stretch.dispose(); tone.dispose(); }, [engine, stretch, tone]);
 
   // Detach MIDI listeners on unmount so a closed project can never trigger the old engine.
@@ -428,203 +483,175 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     } catch { /* access already gone */ }
   }, []);
 
-  // ---- real analysis: local Python pipeline (analysis/server.py on :8765)
-  const analysisKey = `practice-room.analysis.${title}`;
-  const jobLogRef = useRef({ id: "", n: 0 });
+  // ---- real analysis. The importer (src/importer.ts) owns the server job and
+  // writes the results onto the track record; this screen only reacts to them.
+  // Mirror the importer's log tail into the bottom dock as it grows.
+  const jobLogRef = useRef({ n: 0 });
+  useEffect(() => {
+    if (!imp?.log.length) return;
+    if (imp.log.length < jobLogRef.current.n) jobLogRef.current.n = 0; // server trimmed its tail: start over
+    const fresh = imp.log.slice(jobLogRef.current.n);
+    jobLogRef.current.n = imp.log.length;
+    if (!fresh.length) return;
+    const t = (Date.now() - t0Ref.current) / 1000;
+    setLog((l) => [...l.slice(-199), ...fresh.map((msg) => ({
+      t, msg, kind: /error|failed|traceback/i.test(msg) ? ("err" as const) : /---/.test(msg) ? ("ok" as const) : ("info" as const),
+    }))]);
+  }, [imp?.log.length]);
 
-  const feedJobLog = (j: JobView) => {
-    if (jobLogRef.current.id !== j.id) { jobLogRef.current = { id: j.id, n: 0 }; setLog([]); }
-    const fresh = j.log.slice(jobLogRef.current.n);
-    jobLogRef.current.n = j.log.length;
-    if (fresh.length) {
-      const t = (Date.now() - t0Ref.current) / 1000;
-      setLog((l) => [...l.slice(-199), ...fresh.map((msg) => ({
-        t, msg, kind: /error|failed|traceback/i.test(msg) ? ("err" as const) : ("info" as const),
-      }))]);
-    }
-  };
-
-  // Decode the source mix + stems, load them into the stretch engine, and activate the results.
-  // A second pass on the same job (stems after the quick steps) only adds
-  // audio — it never resets the chart or the playhead under the player.
-  const appliedAnalysis = useRef("");
-  const applyAnalysis = useCallback(async (sa: SongAnalysis) => {
-    const sameJob = appliedAnalysis.current === sa.jobId;
-    appliedAnalysis.current = sa.jobId;
-    setAnalysis(sa);
-    setKeyMode(sa.key?.mode === "minor" ? "minor" : "major");
-    stopRealAudio();
-    setStretchErr(null);
-    if (!sameJob) {
-      if (sa.bars && sa.bars.length) {
+  // Load the audio for whatever analysis the track carries: when an import
+  // finishes, when a song is reopened from the library, and again when an extra
+  // pass adds stems. A later pass on the same job only adds audio — it never
+  // resets the chart or the playhead under the player.
+  const appliedRef = useRef("");
+  const lastJobRef = useRef("");
+  const firstApplyRef = useRef(true);
+  // Keyed on a signature, not the analysis object: the live query hands back a
+  // new object on every unrelated write to the track (a practice-state save,
+  // say), and re-running this effect would kill the load in flight.
+  const analysisSig = analysis ? `${analysis.jobId}:${analysis.hasStems ? "stems" : "mix"}:${analysis.notes ? "notes" : ""}` : "";
+  const analysisRef = useRef(analysis);
+  analysisRef.current = analysis;
+  useEffect(() => {
+    const sa = analysisRef.current;
+    if (!sa) return;
+    const sig = analysisSig;
+    if (appliedRef.current === sig) return;
+    appliedRef.current = sig;
+    let dead = false;
+    (async () => {
+      const sameJob = lastJobRef.current === sa.jobId;
+      lastJobRef.current = sa.jobId;
+      setKeyMode(sa.key?.mode === "minor" ? "minor" : "major");
+      stopRealAudio();
+      setStretchErr(null);
+      if (!sameJob) {
         setPast([]); setFuture([]);
         // Edits from last time this analysis was open survive a re-open. A new
         // analysis run is a new job, so it starts from fresh results.
         const ck = chartKey(`file:${sa.audioName}:${sa.jobId}`);
-        const detected = loadChart(ck, sa.bars);
+        const detected = sa.bars?.length ? loadChart(ck, sa.bars) : blankBars();
         setBars(detected);
         writeJSON(ck, detected);
-        seekBeat(0);
+        // Where to put the playhead: an explicit start ("Resume loop") wins;
+        // otherwise a reopened song goes back to where it was left, never right
+        // at the very end. Placed directly rather than through seekBeat, whose
+        // clamp still sees the previous bar count on this render.
+        const restore = start ? startBar * 4 : firstApplyRef.current ? (track.practice?.pos ?? 0) : 0;
+        firstApplyRef.current = false;
+        const beat = clamp(restore, 0, Math.max(0, detected.length * 4 - 8));
+        posRef.current = beat;
+        anchor.current = Math.floor(beat / 4);
+        shownBeat.current = beat;
+        paint(beat);
+        setPos(beat);
       }
-      if (sa.key) onAnalysed?.({ key: `${sa.key.key} ${sa.key.mode}`, bpm: sa.bpm ?? 0 });
-    }
-    // Configure Tone.js transport with detected beat times
-    if (sa.beats && sa.beats.length > 1) {
-      tone.setBeatTimes(sa.beats, sa.bpm ?? SONG.bpm);
-    }
-    writeJSON(analysisKey, sa.jobId);
-    setAudioState("loading");
-    try {
-      engine.init();
-      const ctx = engine.ctx!;
-      // Initialize Tone.js transport with shared AudioContext
-      tone.init(ctx);
-      const decode = async (url: string) => {
-        const r = await fetch(url);
-        if (!r.ok) throw new Error(`${r.status}`);
-        return ctx.decodeAudioData(await r.arrayBuffer());
-      };
-      const mix = await decode(sa.sourceUrl);
-      engine.setMixBuffer(mix);
-      const gridBeats = (sa.bars?.length ?? bars.length) * 4;
-      setWave(peaksFromBuffer(mix, 480, sa.beats, sa.bpm ?? SONG.bpm, gridBeats));
-      engine.stemBufs = {};
-      for (const [id, url] of Object.entries(sa.stemUrls)) {
-        try { engine.setStemBuffer(id as StemId, await decode(url)); } catch { /* skip undecodable stem */ }
-      }
-      // Load the mix (or each stem) into its stretch node. If the stretch
-      // engine fails here, real-audio playback is disabled and a visible error
-      // is shown — never a silent speed=pitch change.
+      if (sa.beats && sa.beats.length > 1) tone.setBeatTimes(sa.beats, sa.bpm ?? SONG.bpm);
+      setAudioState("loading");
       try {
-        await stretch.clearAll();
-        await stretch.init(ctx, { quality: ui.stretchQuality, blockMs: 60, splitComputation: true });
-        if (stretch.status !== "ready") throw new Error(stretch.error ?? "unknown error");
-        if (engine.hasStemBuffers()) {
-          for (const id of Object.keys(engine.stemBufs) as StemId[]) {
-            await stretch.setBuffer(id, engine.stemBufs[id]!, engine.buses[id]);
-          }
-        } else {
-          await stretch.setBuffer("mix", mix, engine.master);
+        engine.init();
+        const ctx = engine.ctx!;
+        tone.init(ctx);
+        const decodeUrl = async (url: string) => {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error(`${r.status}`);
+          return ctx.decodeAudioData(await r.arrayBuffer());
+        };
+        // The mix comes from the copy kept in the library (IndexedDB), so a
+        // song reopens with sound even when the analysis server is not running;
+        // the server's copy is the fallback. Stems are served by the server.
+        let mix: AudioBuffer | null = null;
+        const rec = await db.audio.get(trackId).catch(() => null);
+        if (rec) {
+          try { mix = await ctx.decodeAudioData(await rec.blob.arrayBuffer()); } catch { mix = null; }
         }
-        await stretch.setUpdateInterval(0.1);
-        setAudioState("ready");
-        const t = (Date.now() - t0Ref.current) / 1000;
-        setLog((l) => [...l.slice(-199), { t, msg: `Audio loaded — ${sa.audioName}${sa.hasStems ? " (stems ready)" : " (mix only)"} · time-stretch active`, kind: "ok" }]);
-      } catch (e) {
-        setAudioState("error");
-        setStretchErr(e instanceof Error ? e.message : String(e));
-        const t = (Date.now() - t0Ref.current) / 1000;
-        setLog((l) => [...l.slice(-199), { t, msg: `Time-stretch engine failed to load — real-audio playback disabled (${e instanceof Error ? e.message : e}). Chords, key and tempo still work; the synth backing plays instead.`, kind: "err" }]);
-      }
-    } catch {
-      setAudioState("error");
-      const t = (Date.now() - t0Ref.current) / 1000;
-      setLog((l) => [...l.slice(-199), { t, msg: "Audio decode failed — analysis results are loaded but playback uses the synth backing.", kind: "err" }]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, stretch, analysisKey]);
-
-  const onStartJob = useCallback(async (file: File, steps: RealStepId[]) => {
-    setAnalysis(null);
-    setWave(null);
-    engine.setMixBuffer(null);
-    engine.stemBufs = {};
-    stopRealAudio();
-    void stretch.clearAll();
-    setAudioState("none");
-    setJob(null);
-    try {
-      const j = await startJob(file, steps);
-      setJob(j);
-      feedJobLog(j);
-    } catch (e) {
-      const t = (Date.now() - t0Ref.current) / 1000;
-      setLog((l) => [...l.slice(-199), { t, msg: `Analysis failed to start — ${e instanceof Error ? e.message : e}`, kind: "err" }]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine]);
-
-  // Server health + restore the last analysed job for this song. Imported
-  // files start their first analysis automatically once the server answers:
-  // beats, chords and key first (about a minute) so the chart shows up soon,
-  // then Demucs stems in the background on the same job.
-  const autoStartRef = useRef(false);
-  const autoStems = useRef(false);
-  const autoAnalyse = () => {
-    autoStartRef.current = true;
-    autoStems.current = true;
-    onStartJob(track.file!, ["beats", "chords", "key"]);
-  };
-  useEffect(() => {
-    let dead = false;
-    health().then((ok) => {
-      if (dead) return;
-      setServerOk(ok);
-      if (ok && track.file && !autoStartRef.current && !readJSON<string>(analysisKey)) autoAnalyse();
-    });
-    const saved = readJSON<string>(analysisKey);
-    if (saved) {
-      getJob(saved)
-        .then(async (j) => {
+        if (!mix) mix = await decodeUrl(sa.sourceUrl);
+        if (dead) return;
+        engine.setMixBuffer(mix);
+        void db.tracks.update(trackId, { duration: Math.round(mix.duration) }).catch(() => { /* storage unavailable */ });
+        const gridBeats = (sa.bars?.length ?? bars.length) * 4;
+        setWave(peaksFromBuffer(mix, 480, sa.beats, sa.bpm ?? SONG.bpm, gridBeats));
+        engine.stemBufs = {};
+        for (const [id, url] of Object.entries(sa.stemUrls)) {
+          try { engine.setStemBuffer(id as StemId, await decodeUrl(url)); } catch { /* skip undecodable stem */ }
+        }
+        if (dead) return;
+        // Load the mix (or each stem) into its stretch node. If the stretch
+        // engine fails here, real-audio playback is disabled and a visible error
+        // is shown — never a silent speed=pitch change.
+        try {
+          await stretch.clearAll();
+          await stretch.init(ctx, { quality: ui.stretchQuality, blockMs: 60, splitComputation: true });
+          if (stretch.status !== "ready") throw new Error(stretch.error ?? "unknown error");
+          if (engine.hasStemBuffers()) {
+            for (const id of Object.keys(engine.stemBufs) as StemId[]) {
+              await stretch.setBuffer(id, engine.stemBufs[id]!, engine.buses[id]);
+            }
+          } else {
+            await stretch.setBuffer("mix", mix, engine.master);
+          }
+          await stretch.setUpdateInterval(0.1);
           if (dead) return;
-          setJob(j);
-          feedJobLog(j);
-          if (j.state === "done") await applyAnalysis(await loadResults(j));
-        })
-        .catch(() => { try { localStorage.removeItem(analysisKey); } catch { /* noop */ } });
-    }
+          setAudioState("ready");
+          const t = (Date.now() - t0Ref.current) / 1000;
+          setLog((l) => [...l.slice(-199), { t, msg: `Audio loaded — ${sa.audioName}${sa.hasStems ? " (stems ready)" : " (mix only)"} · time-stretch active`, kind: "ok" }]);
+        } catch (e) {
+          if (dead) return;
+          setAudioState("error");
+          setStretchErr(e instanceof Error ? e.message : String(e));
+          const t = (Date.now() - t0Ref.current) / 1000;
+          setLog((l) => [...l.slice(-199), { t, msg: `Time-stretch engine failed to load — real-audio playback disabled (${e instanceof Error ? e.message : e}). Chords, key and tempo still work.`, kind: "err" }]);
+        }
+      } catch (e) {
+        if (dead) return;
+        setAudioState("error");
+        setStretchErr("The audio file could not be decoded");
+        const t = (Date.now() - t0Ref.current) / 1000;
+        setLog((l) => [...l.slice(-199), { t, msg: `Audio could not be decoded (${e instanceof Error ? e.message : e}) — the chart, key and tempo work but there is no sound. Re-add the file if this keeps happening.`, kind: "err" }]);
+      }
+    })();
     return () => { dead = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [analysisSig, trackId]);
 
-  // If the analysis server was not up when the song opened, keep asking until
-  // it is, then start the import's first analysis.
+  // ---- remember where the player was, so "Continue practising" means something
+  const practiceLive = useRef({ speed, semis, capo, simple, metro, loop, loopOn });
+  practiceLive.current = { speed, semis, capo, simple, metro, loop, loopOn };
+  const savePractice = () => {
+    if (track.demo) return;
+    void db.tracks.update(trackId, {
+      practice: { pos: posRef.current, at: Date.now(), ...practiceLive.current },
+    }).catch(() => { /* storage unavailable */ });
+  };
+  // Settings changes are debounced; the position is written on pause and close.
   useEffect(() => {
-    if (!track.file || job || analysis) return;
-    const t = window.setInterval(() => {
-      health().then((ok) => {
-        setServerOk(ok);
-        if (ok && !autoStartRef.current && !readJSON<string>(analysisKey)) {
-          window.clearInterval(t);
-          autoAnalyse();
-        }
-      });
-    }, 4000);
-    return () => window.clearInterval(t);
+    const t = window.setTimeout(savePractice, 1500);
+    return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [!!track.file, !!job, !!analysis]);
+  }, [speed, semis, capo, simple, metro, loop, loopOn, trackId]);
+  useEffect(() => {
+    if (playing) return;
+    savePractice();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, trackId]);
+  useEffect(() => () => savePractice(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Poll the running job; apply results each time a new set of steps finishes
-  // (the automatic import runs stems as a second pass on the same job).
-  const appliedJob = useRef("");
-  useEffect(() => {
-    if (!job || job.state === "done" || job.state === "error") return;
-    let busy = false;
-    const t = window.setInterval(async () => {
-      if (busy) return;
-      try {
-        const j = await getJob(job.id);
-        setJob(j);
-        feedJobLog(j);
-        const sig = `${j.id}:${Object.keys(j.steps).filter((s) => j.steps[s as RealStepId]?.state === "done").sort().join(",")}`;
-        if (j.state === "done" && appliedJob.current !== sig) {
-          busy = true;
-          const sa = await loadResults(j);
-          await applyAnalysis(sa);
-          appliedJob.current = sig;
-          if (autoStems.current && !sa.hasStems) {
-            autoStems.current = false;
-            const t = (Date.now() - t0Ref.current) / 1000;
-            setLog((l) => [...l.slice(-199), { t, msg: "Chart ready — splitting stems in the background (a few minutes on CPU); playback keeps working meanwhile.", kind: "ok" }]);
-            setJob(await addSteps(j.id, ["demucs"]));
-          }
-        }
-      } catch { /* transient poll failure */ }
-      busy = false;
-    }, 1000);
-    return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job?.id, job?.state]);
+  // The one import control: the ticked steps run on this song's audio (the
+  // importer finds or reuses its server job). Retry is the quick pass again.
+  const runSteps = useCallback((steps: RealStepId[]) => {
+    const t = (Date.now() - t0Ref.current) / 1000;
+    const extra = !!track.analysis;
+    setLog((l) => [...l.slice(-199), { t, msg: extra
+      ? `Running ${steps.join(", ")} — playback keeps going; the new tracks join when it finishes.`
+      : `Analysis queued (${steps.join(", ")}).`, kind: "info" }]);
+    void analyseTrack(trackId, steps);
+  }, [trackId, track.analysis]);
+  const retry = useCallback(() => {
+    const t = (Date.now() - t0Ref.current) / 1000;
+    setLog((l) => [...l.slice(-199), { t, msg: "Retrying analysis…", kind: "info" }]);
+    void retryTrack(trackId);
+  }, [trackId]);
+  const cancel = useCallback(() => cancelTrack(trackId), [trackId]);
 
   // ---- editing
   // Analysed songs keep their own chart; the demo song uses the title key.
@@ -680,9 +707,13 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   // `dur` is the wall-clock length of this beat (it varies with the tempo map).
   const onBeatAt = (b: number, t: number, dur: number) => {
     const L = live.current;
+    // A song still being imported: total silence — no click, no backing.
+    if (L.importBusy) return;
     if (L.metro) engine.click(b % 4 === 0, t);
-    // Real analysed audio replaces the synth backing; the metronome click stays.
-    if (L.realAudio || !L.midiPlayback || !engine.ctx) return;
+    // The synth backing belongs to the demo chart only. On an analysed song
+    // the real audio is the backing (even during the moment it reloads after
+    // an extra pass), so the synth must never blip in for it.
+    if (!L.synthetic || !L.midiPlayback || !engine.ctx) return;
     const ev = L.events.find((e: any) => e.start <= b && b < e.end);
     if (!ev) return;
     const bd = dur;
@@ -1144,7 +1175,7 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     // Real audio joins on the song's first beat, scheduled ahead so the
     // stretch node can pre-roll and come in clean.
     if (delay > 0) audioPlanRef.current.anchored = syncStretch({ at: startAt });
-    if (delay > 0) {
+    if (delay > 0 && !live.current.importBusy) {
       for (let i = 0; i < 4; i++) engine.click(i === 0, startAt - delay + i * spb);
       // Fallback for when frames are not delivered (hidden tab): hand over to
       // the song once the audio clock — not the timer — reaches the first beat.
@@ -1185,6 +1216,19 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     setMidiLearning(null);
   };
   const exportLinks = () => downloadText("practice-room-controls.json", JSON.stringify(buildControlManifest(commands, binds, midiBinds), null, 2));
+
+  // Chord chart -> Standard MIDI File. The detected beat grid (when the
+  // analysis ran) is written as a tempo map so the file keeps the song's
+  // real tempo drift; otherwise a single tempo at the shown BPM.
+  const exportMidi = () => {
+    const data = buildChartMidi({
+      title,
+      bpm,
+      bars,
+      beatTimes: analysis?.beats ?? null,
+    });
+    downloadBlob(`${title.replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "song"}.mid`, data, "audio/midi");
+  };
 
   // ---- workspace presets & panel resizing
   const applyPreset = (name: PresetName) => setL(LAYOUT_PRESETS[name]);
@@ -1304,6 +1348,7 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
     { id: "layout.perform", label: "Layout: Perform", description: "Lyrics + chords, keyboard dock, panels hidden.", group: "Layout", run: () => applyPreset("perform") },
     { id: "layout.editMode", label: "Edit layout", description: "Toggle layout editing: drag rail icons to reorder, drag panel edges to resize, hide panels, save presets.", group: "Layout", run: () => setL((l) => ({ editMode: !l.editMode })) },
     { id: "layout.reset", label: "Reset layout", description: "Restore the default panel arrangement, sizes and tabs.", group: "Layout", run: resetLayout },
+    { id: "file.exportMidi", label: "Export chord chart as MIDI", description: "Download the chart as a .mid file — chord tones plus bass, with the detected tempo map.", group: "File", run: exportMidi },
     { id: "palette.open", label: "Open command palette", description: "Search and run any command.", group: "Layout", run: () => {
       setQuery(""); setSel(0); setLinkerOpen(false); setSheetOpen(false); setPaletteOpen((v) => !v);
     } },
@@ -1443,28 +1488,13 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
   const newKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], semis, flats);
   // An imported song has no key until its analysis reports one — never show the demo's.
   const keyInfo = !analysis && !track.demo
-    ? (job && job.state !== "error" ? "Detecting key…" : "Key not detected — run Analysis")
+    ? (track.state === "error" ? "Key not detected — retry the analysis" : "Detecting key…")
     : semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
   const stemItems = analysis?.hasStems ? REAL_STEM_ITEMS : STEMS;
-  const mixerPct = stemsReady ? 100 : (job?.steps.demucs?.pct ?? 0);
-  const jobStep = job && job.state !== "done" && job.state !== "error"
-    ? REAL_STEPS.find((s) => job.steps[s.id]?.state === "running")
+  const mixerPct = stemsReady ? 100 : (imp?.steps.demucs?.pct ?? 0);
+  const jobStep = imp && importInProgress(imp)
+    ? REAL_STEPS.find((s) => imp.steps[s.id]?.state === "running")
     : undefined;
-  const resetAnalysis = () => {
-    setAnalysis(null);
-    setWave(null);
-    setAudioState("none");
-    setStretchErr(null);
-    engine.setMixBuffer(null);
-    engine.stemBufs = {};
-    stopRealAudio();
-    tone.stop();
-    void stretch.clearAll();
-    setPast([]); setFuture([]);
-    setBars(track.demo ? loadChart(cKey, SONG.bars) : blankBars());
-    try { localStorage.removeItem(analysisKey); } catch { /* noop */ }
-    seekBeat(0);
-  };
 
   const leftTabs: { id: LeftTab; label: string; icon: IconName }[] = [
     { id: "songs", label: "Songs", icon: "library" },
@@ -1487,13 +1517,16 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
           <strong>{title}</strong>
           <span className="tb-artist">{artist}</span>
         </div>
-        {ui.showTitlePills && (
+        {ui.showTitlePills && !pending && (
         <div className="tb-pills">
           <span className="pill-tag"><i className="dot blue" />{newKeyName} {keyMode}{semis ? ` · was ${origKeyName}` : ""}</span>
           <span className="pill-tag">{bpm} bpm</span>
           <span className="pill-tag">4/4</span>
           <span className="pill-tag">{bars.length} bars</span>
         </div>
+        )}
+        {pending && (
+          <span className="tb-pill-importing" role="status"><i />Analysing{jobStep ? ` · ${jobStep.label} · ${Math.floor(imp?.steps[jobStep.id]?.pct ?? 0)}%` : track.state === "error" ? " — needs a retry" : ""}</span>
         )}
         <button type="button" className="palette-trigger" onClick={() => run("palette.open")} data-command="palette.open">
           <Icon name="search" size={14} /><span>Search commands</span><kbd>{keyOf("palette.open")}</kbd>
@@ -1555,8 +1588,8 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
           onStem={(id, patch) => setStems((x) => ({ ...x, [id]: { ...x[id], ...patch } }))} gainOf={gainOf}
           onResizeStart={startResize("side")}
           editMode={editMode} onHidePanel={() => setLeftTab(null)}
-          serverOk={serverOk} job={job} analysis={analysis} audioState={audioState}
-          onStartJob={onStartJob} onResetAnalysis={resetAnalysis}
+          server={server} imp={imp} pending={pending} analysis={analysis} audioState={audioState}
+          onRunSteps={runSteps} onCancel={cancel}
           commands={commands} binds={binds} midiBinds={midiBinds} listening={listening} setListening={startListening} resetBinds={resetBinds}
           openLinker={() => { setListening(null); setLinkerOpen(true); }} exportLinks={exportLinks} />
       )}
@@ -1566,14 +1599,19 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
         <div className="transport-wrap">
           <div className="transport">
             <div className="tp-main">
-              <button type="button" className="play-btn" onClick={togglePlay} aria-label={playing ? "Pause" : "Play"} aria-pressed={playing} data-command="transport.play" title={`Play / pause · ${keyOf("transport.play")}`}>
-                <Icon name={playing ? "pause" : "play"} size={18} />
+              {/* Play is locked until the song has a chart and its audio: a play
+                  button over an empty chart that makes no sound reads as broken. */}
+              <button type="button" className={`play-btn ${pending || audioState === "loading" ? "locked" : ""}`} onClick={togglePlay}
+                disabled={pending || audioState === "loading"}
+                aria-label={playing ? "Pause" : "Play"} aria-pressed={playing} data-command="transport.play"
+                title={pending ? "Play unlocks when the analysis has finished" : audioState === "loading" ? "Loading the audio…" : `Play / pause · ${keyOf("transport.play")}`}>
+                <Icon name={pending || audioState === "loading" ? "clock" : playing ? "pause" : "play"} size={18} />
               </button>
-              <button type="button" className="icon-btn tp-restart" onClick={() => run("transport.restart")} title={`Restart · ${keyOf("transport.restart")}`} aria-label="Restart" data-command="transport.restart"><Icon name="restart" size={16} /></button>
+              <button type="button" className="icon-btn tp-restart" onClick={() => run("transport.restart")} disabled={pending} title={`Restart · ${keyOf("transport.restart")}`} aria-label="Restart" data-command="transport.restart"><Icon name="restart" size={16} /></button>
               <div className="tp-stats">
-                <div className="tp-stat"><span>{countIn ? "Count-in" : "Bar"}</span><b>{countIn ? countIn : curBar + 1}<small>/{countIn ? 4 : bars.length}</small></b></div>
-                <div className="tp-stat"><span>Beat</span><div className="beat-dots">{[0, 1, 2, 3].map((b) => <i key={b} className={b === (countIn ? countIn - 1 : beatInBar) ? "on" : ""} />)}</div></div>
-                <div className="tp-stat tp-time"><span>Time</span><b><u ref={(el) => { timeRef.current = el; if (el) el.textContent = fmt((posRef.current * 60) / live.current.bpm); }}>{fmt(0)}</u><small>/ {fmt((total * 60) / bpm)}</small></b></div>
+                <div className="tp-stat"><span>{countIn ? "Count-in" : "Bar"}</span>{pending ? <b className="tp-pending"><i>—</i></b> : <b>{countIn ? countIn : curBar + 1}<small>/{countIn ? 4 : bars.length}</small></b>}</div>
+                <div className="tp-stat"><span>Beat</span><div className="beat-dots">{[0, 1, 2, 3].map((b) => <i key={b} className={!pending && b === (countIn ? countIn - 1 : beatInBar) ? "on" : ""} />)}</div></div>
+                <div className="tp-stat tp-time"><span>Time</span>{pending ? <b className="tp-pending"><i>—:—</i></b> : <b><u ref={(el) => { timeRef.current = el; if (el) el.textContent = fmt((posRef.current * 60) / live.current.bpm); }}>{fmt(0)}</u><small>/ {fmt((total * 60) / bpm)}</small></b>}</div>
               </div>
             </div>
 
@@ -1582,7 +1620,10 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
                 <div className="now-top"><span>Now playing</span>{capo > 0 && <em>capo {capo} · shape {transposeChord(curName, -capo, false)}</em>}</div>
                 <div className="now-bottom">
                   <div className="now-chord-wrap">
-                    {ui.nashvilleMode === "on" ? (
+                    {pending ? (
+                      // No chart yet: a quiet dash rather than the blank chart's "N".
+                      <strong className="chord now-chord is-pending" aria-label="Analysing">—</strong>
+                    ) : ui.nashvilleMode === "on" ? (
                       <strong key={curName} className="chord now-chord now-nashville-only" aria-label="Nashville number">
                         {chordToNashville(curName, songKeyPc, keyMode, ui.nashvilleFromRelativeMajor, ui.numberSystem)}
                       </strong>
@@ -1597,12 +1638,12 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
                       </>
                     )}
                   </div>
-                  <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>
+                  {!pending && <div className="now-tones">{curTones.map((pc) => <i key={pc}>{ROOT_PC_NAMES[pc]}</i>)}</div>}
                 </div>
               </div>
-              {ui.showNowPlayingDiagram && instrument !== "chords" && (
+              {ui.showNowPlayingDiagram && instrument !== "chords" && !pending && (
                 <InstrumentDiagram key={`${instrument}:${diagramName}`} name={diagramName} instrument={instrument} className="now-cd"
-                  active={ui.showFingerHighlight} showFret={ui.showFretTextOnBlocks} />
+                  active={ui.showFingerHighlight} showFret={ui.showFretTextOnBlocks} labels={false} />
               )}
             </div>
 
@@ -1610,12 +1651,13 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
               <button type="button" className={`chip-toggle ${loopOn ? "on" : ""}`} onClick={() => run("loop.toggle")} disabled={!loop} title={`Loop · ${keyOf("loop.toggle")}`} data-command="loop.toggle"><Icon name="loop" size={13} /><span>Loop</span></button>
               <button type="button" className={`chip-toggle ${metro ? "on" : ""}`} onClick={() => run("click.toggle")} title={`Metronome · ${keyOf("click.toggle")}`} data-command="click.toggle"><Icon name="pulse" size={13} /><span>Metronome</span></button>
               <button type="button" className={`chip-toggle ${countOn ? "on" : ""}`} onClick={() => run("countin.toggle")} title={`Count-in · ${keyOf("countin.toggle")}`} data-command="countin.toggle"><Icon name="clock" size={13} /><span>Count-in</span></button>
-              {audioState !== "ready" && (
+              {/* The synth backing belongs to the demo chart; it is noise on a song still being imported. */}
+              {!pending && audioState !== "ready" && (
                 <button type="button" className={`chip-toggle ${midiPlayback ? "on" : ""}`} onClick={() => run("playback.midi")} aria-pressed={midiPlayback} title={`Demo backing ${midiPlayback ? "on" : "off"} · built-in synth${keyOf("playback.midi") ? ` · ${keyOf("playback.midi")}` : ""}`} data-command="playback.midi"><Icon name="music" size={13} /><span>Demo backing</span></button>
               )}
-              <div className="speed-stepper" title={`Practice speed · ${effBpm} bpm effective · pitch preserved`}>
+              <div className="speed-stepper" title={pending ? "Practice speed · available once the chart is ready" : `Practice speed · ${effBpm} bpm effective · pitch preserved`}>
                 <button type="button" onClick={() => run("speed.down")} aria-label="Slower by 5%"><Icon name="minus" size={13} /></button>
-                <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>
+                <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{pending ? "bpm —" : `${effBpm} bpm`}</small></button>
                 <button type="button" onClick={() => run("speed.up")} aria-label="Faster by 5%"><Icon name="plus" size={13} /></button>
               </div>
               <button type="button" className={`chip-toggle ${controlsOpen ? "on" : ""}`} onClick={() => setL((l) => ({ controlsOpen: !l.controlsOpen }))}
@@ -1647,7 +1689,7 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
               setMetro={setMetro} setCountOn={setCountPref} setSimple={setSimple} onUiChange={updateUi}
               run={run} onClose={() => setL({ controlsOpen: false })} />
           )}
-          {ui.showTimeline && (
+          {ui.showTimeline && !pending && (
             <SeekBar
               bars={bars.length} total={total} pos={pos} bpm={bpm}
               loop={loop} loopOn={loopOn} named={named}
@@ -1658,7 +1700,29 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
               onLoadLoop={loadLoop} onSectionLoop={setSectionLoop}
               onToggleFollow={() => setFollow((v) => !v)} />
           )}
+          {/* No chart yet: a slim strip stands in for the timeline instead of a
+              20-second blank one. */}
+          {ui.showTimeline && pending && (
+            <div className="timeline-pending" role="status">
+              <span className="tp-dot" aria-hidden="true" />
+              <span>{track.state === "error" ? "Timeline appears once the analysis has run" : "Analysing — the timeline appears with the chart"}</span>
+              {importInProgress(imp) && track.progress > 0 && <em>{Math.floor(track.progress)}%</em>}
+            </div>
+          )}
         </div>
+        )}
+
+        {/* Extra passes (stems, notes) on an analysed song run alongside playback;
+            a slim banner says so. A first import shows the import stage in the
+            centre pane instead of this banner. */}
+        {!pending && analysis && importInProgress(imp) && (
+          <div className="import-banner" role="status">
+            <Icon name="pulse" size={14} />
+            <span>
+              <b>{jobStep ? `${jobStep.label} (${jobStep.tool}) · ${Math.floor(imp?.steps[jobStep.id]?.pct ?? 0)}%` : "Extra pass queued"}</b>
+              {" — the new tracks join this song when it finishes; playback keeps going."}
+            </span>
+          </div>
         )}
 
         {/* ---------- centre tabs ---------- */}
@@ -1682,6 +1746,10 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
               title={`Chord chart · ${keyOf("chord.chart")}`} aria-label="Open chord chart" data-command="chord.chart">
               <Icon name="guitar" size={13} /><span>Chord chart</span>
             </button>
+            <button type="button" className="ct-chart" onClick={exportMidi}
+              title={`Export chord chart as MIDI · ${keyOf("file.exportMidi")}`} aria-label="Export chord chart as MIDI" data-command="file.exportMidi">
+              <Icon name="download" size={13} /><span>MIDI</span>
+            </button>
             <button type="button" className={`ct-split ${split ? "on" : ""}`} onClick={() => setL((l) => ({ split: !l.split }))}
               aria-pressed={split} title="Split the centre into two panes">
               <Icon name="copy" size={13} /><span>Split</span>
@@ -1690,8 +1758,14 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
         </div>
 
         <div className={`centre-body ${split ? "split" : ""}`}>
-          <section className="pane" aria-label={centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}>
-            {centreTab === "chords" && (
+          <section className="pane" aria-label={pending ? "Importing" : centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}>
+            {/* A song still being imported shows the analysis in progress here
+                instead of a blank chart; once results land the chart replaces it. */}
+            {pending && (
+              <ImportStage title={title} audioName={track.audioName} imp={imp} server={server} track={track}
+                loadingAudio={false} onRetry={retry} onCancel={cancel} />
+            )}
+            {centreTab === "chords" && !pending && (
             <div className="chart" ref={chartRef}>
           {Array.from({ length: Math.ceil(bars.length / perRow) }, (_, r) => (
             <div key={r} className="chart-row" style={{ ["--per" as any]: perRow }} ref={(el) => { rowRefs.current[r] = el; }}>
@@ -1754,7 +1828,7 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
                                     name={instrument === "guitar" && capo > 0 ? transposeChord(name, -capo, flats) : name}
                                     instrument={instrument} className="bar-cd bar-cd-split"
                                     active={isCur && curEvent.cell === ci && ui.showFingerHighlight}
-                                    showFret={ui.showFretTextOnBlocks} />
+                                    showFret={ui.showFretTextOnBlocks} labels={ui.chordDiagramSize === "lg"} />
                                 )}
                               </>
                             )}
@@ -1767,7 +1841,7 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
                       <InstrumentDiagram
                         name={instrument === "guitar" ? (singleShape ?? singleName) : singleName}
                         instrument={instrument} className="bar-cd" active={isCur && ui.showFingerHighlight}
-                        showFret={ui.showFretTextOnBlocks} />
+                        showFret={ui.showFretTextOnBlocks} labels={ui.chordDiagramSize !== "sm"} />
                     )}
                     </div>
                     {ui.showBeatDots && <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
@@ -1783,7 +1857,8 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
             )}
             {centreTab === "roll" && (
               <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
-                onSeekBeat={seekBeat} follow={follow} />
+                onSeekBeat={seekBeat} follow={follow}
+                notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null} />
             )}
             {centreTab === "lyrics" && (
               <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
@@ -1799,7 +1874,8 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
                 </div>
                 {splitTab === "roll" ? (
                   <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
-                    onSeekBeat={seekBeat} follow={follow} />
+                    onSeekBeat={seekBeat} follow={follow}
+                    notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null} />
                 ) : (
                   <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
                 )}
@@ -1839,12 +1915,12 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
       {ui.showStatusBar && (
       <footer className="statusbar">
         <span className={`sb state ${playing ? "live" : ""}`}><i />{playing ? (countIn ? "Count-in" : "Playing") : "Paused"}</span>
-        <span className="sb">Bar {curBar + 1}.{beatInBar + 1}</span>
-        <span className="sb hide-sm">{semis ? `${origKeyName} → ${newKeyName}` : newKeyName}</span>
-        <span className="sb">{effBpm} bpm · {speed}%</span>
-        <span className="sb hide-sm">{loop ? `${loopOn ? "Loop" : "Loop off"} ${loop.a + 1}–${loop.b + 1}` : "No loop"}</span>
+        {!pending && <span className="sb">Bar {curBar + 1}.{beatInBar + 1}</span>}
+        {!pending && <span className="sb hide-sm">{semis ? `${origKeyName} → ${newKeyName}` : newKeyName}</span>}
+        {!pending && <span className="sb">{effBpm} bpm · {speed}%</span>}
+        {!pending && <span className="sb hide-sm">{loop ? `${loopOn ? "Loop" : "Loop off"} ${loop.a + 1}–${loop.b + 1}` : "No loop"}</span>}
         <span className="sb grow" />
-        <span className="sb hide-md">{analysis?.audioName ? `${analysis.audioName} · ` : ""}{job && job.state !== "done" && job.state !== "error" ? `Analysing ${jobStep ? `${jobStep.label} ` : ""}${Math.floor(job.steps[jobStep?.id ?? "beats"]?.pct ?? 0)}%` : job?.state === "error" ? "Analysis failed" : analysis ? "Analysis complete" : "Demo chart"}</span>
+        <span className="sb hide-md">{analysis?.audioName ? `${analysis.audioName} · ` : ""}{pending ? (importInProgress(imp) ? `Analysing ${jobStep ? `${jobStep.label} ` : ""}${Math.floor(imp?.steps[jobStep?.id ?? "beats"]?.pct ?? 0)}% · ${track.progress}%` : track.state === "error" ? "Analysis failed" : "Queued") : analysis ? "Analysis complete" : "Demo chart"}</span>
       </footer>
       )}
 
@@ -1923,10 +1999,13 @@ export default function Project({ track, backLabel = "Back", onBack, start, onAn
       {sheetOpen && (
         <ChordChart title={title} entries={chordEntries} capo={capo} instrument={instrument}
           activeShape={capo > 0 ? transposeChord(curName, -capo, flats) : curName}
+          verify={verifyScores}
           nashvilleMode={ui.nashvilleMode} nashvilleFromRelativeMajor={ui.nashvilleFromRelativeMajor}
           numberSystem={ui.numberSystem}
           songKeyPc={songKeyPc} keyMode={keyMode}
           onStrum={(f) => engine.strum(f)}
+          onPlayChord={(n) => engine.playChord(n)}
+          onExportMidi={exportMidi}
           onJumpToBar={(b) => { setSheetOpen(false); seek(b); }}
           onClose={() => setSheetOpen(false)} />
       )}
