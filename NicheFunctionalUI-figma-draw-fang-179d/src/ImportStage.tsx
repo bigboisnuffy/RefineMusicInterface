@@ -15,13 +15,11 @@ type Props = {
   imp: ImportState | null;
   server: ServerInfo;
   track: Track | null | undefined;
-  /** Analysis is in; the decoded audio is being loaded into the player. */
-  loadingAudio: boolean;
   onRetry: () => void;
   onCancel: () => void;
 };
 
-type Mode = "queued" | "waiting" | "uploading" | "analysing" | "loading" | "error" | "cancelled";
+type Mode = "queued" | "waiting" | "uploading" | "analysing" | "error" | "cancelled";
 
 const R = 54;
 const CIRC = 2 * Math.PI * R;
@@ -53,14 +51,12 @@ function StepRow({ id, info }: { id: RealStepId; info: NonNullable<ImportState["
   );
 }
 
-export default function ImportStage({ title, audioName, imp, server, track, loadingAudio, onRetry, onCancel }: Props) {
-  const mode: Mode = loadingAudio
-    ? "loading"
-    : !imp
-      ? track?.state === "error" ? "error" : "queued"
-      : imp.phase === "idle" || imp.phase === "done" ? "queued" : imp.phase;
+export default function ImportStage({ title, audioName, imp, server, track, onRetry, onCancel }: Props) {
+  const mode: Mode = !imp
+    ? track?.state === "error" ? "error" : "queued"
+    : imp.phase === "idle" || imp.phase === "done" ? "queued" : imp.phase;
   const [now, setNow] = useState(Date.now());
-  const live = mode === "waiting" || mode === "uploading" || mode === "analysing" || mode === "loading";
+  const live = mode === "waiting" || mode === "uploading" || mode === "analysing";
   useEffect(() => {
     if (!live) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
@@ -80,7 +76,6 @@ export default function ImportStage({ title, audioName, imp, server, track, load
       : "Connecting to the analysis engine…"],
     uploading: ["Sending audio", audioName ? audioName : title],
     analysing: ["Analysing", running ? `${running.label} · ${running.tool}` : "Starting the analysis…"],
-    loading: ["Loading into the player", "Decoding the audio so playback can start"],
     error: ["Analysis didn't finish", error ?? "Something went wrong"],
     cancelled: ["Analysis cancelled", "The song is saved in your library — you can retry any time"],
   }[mode] as [string, string];
@@ -92,14 +87,13 @@ export default function ImportStage({ title, audioName, imp, server, track, load
           <svg className="imp-ring" viewBox="0 0 128 128" width="128" height="128" aria-hidden="true">
             <circle className="imp-ring-track" cx="64" cy="64" r={R} />
             <circle className="imp-ring-fill" cx="64" cy="64" r={R}
-              style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - (mode === "loading" ? 1 : pct) / 100) }} />
+              style={{ strokeDasharray: CIRC, strokeDashoffset: CIRC * (1 - pct / 100) }} />
           </svg>
           <div className="imp-ring-center" aria-hidden="true">
-            {mode === "error" ? <Icon name="alert" size={30} />
-              : mode === "cancelled" ? <Icon name="x" size={28} />
-                : mode === "loading" ? <Icon name="check" size={34} />
-                  : mode === "analysing" ? <b key={pct}>{pct}<small>%</small></b>
-                    : <Equalizer bars={5} />}
+          {mode === "error" ? <Icon name="alert" size={30} />
+            : mode === "cancelled" ? <Icon name="x" size={28} />
+              : mode === "analysing" ? <b key={pct}>{pct}<small>%</small></b>
+                : <Equalizer bars={5} />}
           </div>
         </div>
 
@@ -118,7 +112,6 @@ export default function ImportStage({ title, audioName, imp, server, track, load
         {(mode === "waiting" || mode === "uploading" || mode === "queued") && (
           <div className={`indeterminate ${mode === "queued" ? "dim" : ""}`} aria-hidden="true"><i /></div>
         )}
-        {mode === "loading" && <div className="indeterminate" aria-hidden="true"><i /></div>}
 
         {live && imp && (
           <p className="imp-meta"><span>{elapsedText(now - imp.startedAt)} elapsed</span><span>Playback unlocks when the chart is ready</span></p>

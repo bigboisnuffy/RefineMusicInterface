@@ -1763,7 +1763,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                 instead of a blank chart; once results land the chart replaces it. */}
             {pending && (
               <ImportStage title={title} audioName={track.audioName} imp={imp} server={server} track={track}
-                loadingAudio={false} onRetry={retry} onCancel={cancel} />
+                onRetry={retry} onCancel={cancel} />
             )}
             {centreTab === "chords" && !pending && (
             <div className="chart" ref={chartRef}>
