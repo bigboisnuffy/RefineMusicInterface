@@ -313,9 +313,9 @@ export default function CustomizeSheet({
                     <span className="font-mono text-[11px] text-[var(--muted-foreground)]">{value.sideWidth}px</span>
                   </div>
                   <Slider
-                    min={220}
-                    max={420}
-                    step={8}
+                    min={160}
+                    max={300}
+                    step={4}
                     value={[value.sideWidth]}
                     onValueChange={([v]) => patch("sideWidth", v)}
                     aria-label="Left panel width"
@@ -327,9 +327,9 @@ export default function CustomizeSheet({
                     <span className="font-mono text-[11px] text-[var(--muted-foreground)]">{value.inspectorWidth}px</span>
                   </div>
                   <Slider
-                    min={260}
-                    max={460}
-                    step={8}
+                    min={170}
+                    max={300}
+                    step={4}
                     value={[value.inspectorWidth]}
                     onValueChange={([v]) => patch("inspectorWidth", v)}
                     aria-label="Right inspector width"

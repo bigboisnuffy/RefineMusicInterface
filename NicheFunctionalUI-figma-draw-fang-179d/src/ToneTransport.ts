@@ -111,10 +111,32 @@ export class ToneTransport {
   /** Set detected beat times (from analysis) for tempo following. */
   setBeatTimes(times: number[], bpm: number) {
     this.beatTimes = times;
-    this.bpm = bpm;
+    this.setBpm(bpm);
   }
 
-  setSpeed(pct: number) { this.speed = pct; }
+  /** Real seconds per beat at the current tempo and playback speed. */
+  private secondsPerBeat() {
+    return 60 / (this.bpm * (this.speed / 100));
+  }
+
+  /** Set the song tempo. Keeps the current beat if the transport is running. */
+  setBpm(bpm: number) {
+    const next = Math.max(1, bpm);
+    if (next === this.bpm) return;
+    const running = Tone.Transport.state === "started";
+    const beat = running ? this.getPositionBeats() : 0;
+    this.bpm = next;
+    if (running) Tone.Transport.seconds = beat * this.secondsPerBeat();
+  }
+
+  setSpeed(pct: number) {
+    const next = Math.max(1, pct);
+    if (next === this.speed) return;
+    const running = Tone.Transport.state === "started";
+    const beat = running ? this.getPositionBeats() : 0;
+    this.speed = next;
+    if (running) Tone.Transport.seconds = beat * this.secondsPerBeat();
+  }
   setMetronome(on: boolean) { this.metronomeEnabled = on; }
   setCountIn(on: boolean) { this.countInEnabled = on; }
   setMidiPlayback(on: boolean) { this.midiPlaybackEnabled = on; }
@@ -128,7 +150,11 @@ export class ToneTransport {
   async start(fromBeat = 0) {
     if (!this.ctx) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
-    Tone.Transport.start(fromBeat / this.bpm * 60 * (this.speed / 100));
+    // Position the transport at the requested beat, then start it now. Passing
+    // a beat-derived time to start() would schedule it in the future instead.
+    Tone.Transport.stop();
+    Tone.Transport.seconds = fromBeat * this.secondsPerBeat();
+    Tone.Transport.start();
     this.scheduleMetronome();
     this.scheduleCountIn();
     this.scheduleSynthBacking();
@@ -152,8 +178,9 @@ export class ToneTransport {
 
   /** Seek to a beat position. */
   seek(beat: number) {
-    const seconds = this.beatToSeconds(beat);
-    Tone.Transport.seconds = seconds;
+    // getPositionBeats() scales transport seconds by tempo and speed, so store
+    // the real-time equivalent of the requested beat.
+    Tone.Transport.seconds = beat * this.secondsPerBeat();
     this.lastBeat = -1;
   }
 

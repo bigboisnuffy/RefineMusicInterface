@@ -26,9 +26,12 @@ export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a
 
 export type CentreTab = "chords" | "roll" | "lyrics";
 
+export type Ramp = { on: boolean; step: number; max: number };
+
 export type LayoutPref = {
   sideW: number;
   inspW: number;
+  controlsOpen: boolean;
   leftTab: LeftTab | null;
   inspectorOpen: boolean;
   dockOpen: boolean;
@@ -43,12 +46,13 @@ export type LayoutPref = {
 
 export type PresetName = "practice" | "edit" | "perform";
 
-const LAYOUT_KEY = "practice-room.layout.v1";
+const LAYOUT_KEY = "practice-room.layout.v4";
 
 export const DEFAULT_LAYOUT: LayoutPref = {
-  sideW: 288,
-  inspW: 312,
-  leftTab: "songs",
+  sideW: 200,
+  inspW: 196,
+  controlsOpen: true,
+  leftTab: null,
   inspectorOpen: true,
   dockOpen: false,
   dockTab: "keys",
@@ -70,8 +74,9 @@ export function loadLayout(): Partial<LayoutPref> {
     const o = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
     if (!o || typeof o !== "object") return {};
     const out: Partial<LayoutPref> = {};
-    if (typeof o.sideW === "number") out.sideW = clamp(Math.round(o.sideW), 200, 480);
-    if (typeof o.inspW === "number") out.inspW = clamp(Math.round(o.inspW), 220, 560);
+    if (typeof o.sideW === "number") out.sideW = clamp(Math.round(o.sideW), 160, 300);
+    if (typeof o.inspW === "number") out.inspW = clamp(Math.round(o.inspW), 170, 300);
+    if (typeof o.controlsOpen === "boolean") out.controlsOpen = o.controlsOpen;
     if (o.leftTab === null || LEFT_TABS.includes(o.leftTab)) out.leftTab = o.leftTab;
     if (typeof o.inspectorOpen === "boolean") out.inspectorOpen = o.inspectorOpen;
     if (typeof o.dockOpen === "boolean") out.dockOpen = o.dockOpen;
@@ -100,15 +105,15 @@ export function saveLayout(p: LayoutPref) {
 /** Named workspace arrangements. Everything is recoverable — presets only move panels and tabs. */
 export const LAYOUT_PRESETS: Record<PresetName, Partial<LayoutPref>> = {
   practice: {
-    leftTab: "songs", inspectorOpen: true, dockOpen: false,
+    leftTab: "songs", inspectorOpen: true, dockOpen: false, controlsOpen: true,
     centreTab: "chords", split: false,
   },
   edit: {
-    leftTab: "loops", inspectorOpen: true, dockOpen: true, dockTab: "analysis",
+    leftTab: "loops", inspectorOpen: true, dockOpen: true, dockTab: "analysis", controlsOpen: true,
     centreTab: "chords", split: true, splitTab: "roll",
   },
   perform: {
-    leftTab: null, inspectorOpen: false, dockOpen: true, dockTab: "keys",
+    leftTab: null, inspectorOpen: false, dockOpen: true, dockTab: "keys", controlsOpen: false,
     centreTab: "lyrics", split: false,
   },
 };

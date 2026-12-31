@@ -53,8 +53,8 @@ export const DEFAULT_CUSTOMIZATION: UiCustomization = {
   showBarNumbers: true,
   showBeatDots: true,
   showStatusBar: true,
-  sideWidth: 288,
-  inspectorWidth: 312,
+  sideWidth: 200,
+  inspectorWidth: 196,
   dockHeight: 164,
   chordScale: 100,
   nashvilleMode: "both",
@@ -137,15 +137,15 @@ export const RADIUS_MAP: Record<RadiusId, { sm: string; md: string; lg: string; 
 };
 
 export const DENSITY_MAP: Record<DensityId, { pad: string; gap: string; minH: string; fontMul: number }> = {
-  compact:     { pad: "9px 11px 10px", gap: "9px",  minH: "98px",  fontMul: 0.9 },
-  comfortable: { pad: "13px 15px 14px", gap: "14px", minH: "128px", fontMul: 1 },
-  spacious:    { pad: "16px 18px 17px", gap: "18px", minH: "158px", fontMul: 1.1 },
+  compact:     { pad: "10px 13px 11px", gap: "12px", minH: "116px", fontMul: 0.95 },
+  comfortable: { pad: "15px 18px 16px", gap: "18px", minH: "150px", fontMul: 1.15 },
+  spacious:    { pad: "18px 21px 19px", gap: "22px", minH: "185px", fontMul: 1.25 },
 };
 
 export const DIAGRAM_SIZE_PX: Record<ChordDiagramSize, number> = {
-  sm: 34,
-  md: 44,
-  lg: 58,
+  sm: 40,
+  md: 56,
+  lg: 72,
 };
 
 const STORAGE_KEY = "practice-room.ui-customization.v1";
@@ -176,8 +176,8 @@ export function sanitizeCustomization(raw: unknown): UiCustomization {
     showBarNumbers: o.showBarNumbers !== false,
     showBeatDots: o.showBeatDots !== false,
     showStatusBar: o.showStatusBar !== false,
-    sideWidth: clampNum(o.sideWidth, 220, 420, d.sideWidth),
-    inspectorWidth: clampNum(o.inspectorWidth, 260, 460, d.inspectorWidth),
+    sideWidth: clampNum(o.sideWidth, 160, 300, d.sideWidth),
+    inspectorWidth: clampNum(o.inspectorWidth, 170, 300, d.inspectorWidth),
     dockHeight: clampNum(o.dockHeight, 120, 260, d.dockHeight),
     chordScale: clampNum(o.chordScale, 80, 140, d.chordScale),
     nashvilleMode: o.nashvilleMode === "on" || o.nashvilleMode === "both" ? o.nashvilleMode : "off",

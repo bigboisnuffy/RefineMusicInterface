@@ -26,3 +26,14 @@ analysis/test_out/
 
 # analysis server job outputs (audio + results)
 analysis/jobs/
+
+# Python virtualenv for the local analysis pipeline
+.venv/
+
+# Audio sources and analysis outputs (large binaries stay local)
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+

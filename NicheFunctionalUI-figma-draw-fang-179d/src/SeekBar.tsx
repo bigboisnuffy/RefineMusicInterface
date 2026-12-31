@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { SECTION_TONE, type Section } from "./song";
 import { clamp, fmt, type NamedLoop } from "./workbench";
 import { Icon } from "./ui";
@@ -21,33 +21,72 @@ type Props = {
   chordMarks: ChordMark[];
   bpm: number;
   follow: boolean;
+  /** True while the transport is running — lets the playhead glide between beat renders. */
+  playing?: boolean;
+  /** Reads the live transport position (in beats) for the smooth playhead. */
+  getPos?: () => number;
   onSeekBeat: (beat: number) => void;
   onLoopDrag: (end: "a" | "b", bar: number) => void;
   onLoopCreate: (a: number, b: number) => void;
   onLoadLoop: (n: NamedLoop) => void;
   onSectionLoop: (s: Section) => void;
+  onToggleFollow?: () => void;
 };
 
-const MIN_PPB = 6;
+// Fit should always show the whole song, even on small windows — zooming in is opt-in.
+const MIN_PPB = 2.2;
 const MAX_PPB = 80;
-const FIT_PAD = 8;
+const FIT_PAD = 7; // breathing room so edge handles and the playhead dot never clip
+const SNAP_STEPS = 4; // seek snaps to sixteenth notes (quarter-beat)
+
+// Deterministic shape for the demo backing when no audio buffer is decoded yet.
+const previewPeaks = (n: number, totalBeats: number, sections: Section[] | null): number[] => {
+  const out = new Array<number>(n);
+  const beats = Math.max(1, totalBeats);
+  for (let i = 0; i < n; i++) {
+    const beat = ((i + 0.5) / n) * beats;
+    const inBeat = beat - Math.floor(beat);
+    const barBeat = beat % 4;
+    // Kick-like decay on every beat, accented downbeat, plus steady texture.
+    let v = 0.2 + 0.4 * Math.exp(-inBeat * 3.2) + (barBeat < 0.5 ? 0.14 : 0);
+    const noise = Math.abs(Math.sin(i * 12.9898 + Math.sin(i * 0.37) * 4.1) * 43758.5453) % 1;
+    v *= 0.72 + noise * 0.46;
+    const sec = sections?.find((s) => beat >= s.start * 4 && beat < (s.start + s.len) * 4);
+    if (sec) {
+      const nm = sec.name.toLowerCase();
+      if (/intro|outro|ending/.test(nm)) v *= 0.62;
+      else if (/chorus|hook|drop/.test(nm)) v *= 1.12;
+      else if (/bridge|break/.test(nm)) v *= 0.82;
+    }
+    out[i] = v;
+  }
+  const mx = Math.max(...out, 1e-4);
+  return out.map((v) => clamp(v / mx, 0.06, 1));
+};
 
 export default function SeekBar(p: Props) {
-  const [ppb, setPpb] = useState(10);
+  const [ppb, setPpb] = useState(6);
   const [zoomTouched, setZoomTouched] = useState(false);
-  const [hover, setHover] = useState<{ x: number; label: string } | null>(null);
+  const [hover, setHover] = useState<{ beat: number } | null>(null);
   const [marquee, setMarquee] = useState<{ a: number; b: number } | null>(null);
-  const dragRef = useRef<{ startBar: number; moved: boolean } | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
+  const dragRef = useRef<{ startBar: number; moved: boolean; loop: boolean } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
+  const playedRef = useRef<HTMLDivElement | null>(null);
+  const getPosRef = useRef(p.getPos);
+  getPosRef.current = p.getPos;
+  const scrubRaf = useRef(0);
+  const scrubPending = useRef<number | null>(null);
   const innerW = p.total * ppb;
   const pxPerBar = ppb * 4;
+  const maxBeat = Math.max(0, p.total - 0.01);
 
   // Whole song fits the track by default; zooming is opt-in.
   const fitPpb = () => {
     const sc = scrollRef.current;
-    if (!sc || !p.total) return 10;
-    return clamp((sc.clientWidth - FIT_PAD) / p.total, MIN_PPB, MAX_PPB);
+    if (!sc || !p.total) return 6;
+    return clamp((sc.clientWidth - FIT_PAD * 2) / p.total, MIN_PPB, MAX_PPB);
   };
   useEffect(() => {
     if (zoomTouched) return;
@@ -67,20 +106,84 @@ export default function SeekBar(p: Props) {
     const inner = scrollRef.current?.firstElementChild as HTMLElement | null;
     if (!inner) return 0;
     const r = inner.getBoundingClientRect();
-    return clamp(Math.floor(((clientX - r.left) / ppb)), 0, p.total - 0.01);
+    return clamp(((clientX - r.left) / ppb), 0, maxBeat);
   };
-  const barAt = (clientX: number) => clamp(Math.floor(beatAt(clientX) / 4), 0, p.bars - 1);
+  const barAt = (clientX: number) => clamp(Math.floor(beatAt(clientX) / 4), 0, Math.max(0, p.bars - 1));
+  const snapBeat = (beat: number) => clamp(Math.round(beat * SNAP_STEPS) / SNAP_STEPS, 0, maxBeat);
+
+  // Coalesce scrub seeks to one per frame so dragging stays smooth while playing.
+  const seekScrub = (beat: number) => {
+    scrubPending.current = snapBeat(beat);
+    if (scrubRaf.current) return;
+    scrubRaf.current = requestAnimationFrame(() => {
+      scrubRaf.current = 0;
+      const b = scrubPending.current;
+      scrubPending.current = null;
+      if (b !== null) p.onSeekBeat(b);
+    });
+  };
+  const flushScrub = () => {
+    if (scrubRaf.current) { cancelAnimationFrame(scrubRaf.current); scrubRaf.current = 0; }
+    scrubPending.current = null;
+  };
+  useEffect(() => () => { if (scrubRaf.current) cancelAnimationFrame(scrubRaf.current); }, []);
+
+  // ---- waveform: real decoded audio when available, beat-locked preview otherwise
+  const usingRealWave = !!(p.wave && p.wave.length);
+  const fallback = useMemo(
+    () => (usingRealWave ? null : previewPeaks(480, p.total, p.sectionsReady ? p.sections : null)),
+    [usingRealWave, p.total, p.sections, p.sectionsReady],
+  );
+  const peaks = usingRealWave ? p.wave! : fallback!;
+  const waveCols = clamp(Math.round(innerW / 3), 48, 720);
+  const wavePath = useMemo(() => {
+    const src = peaks;
+    let d = "";
+    for (let j = 0; j < waveCols; j++) {
+      const a = Math.floor((j / waveCols) * src.length);
+      const b = Math.max(a + 1, Math.floor(((j + 1) / waveCols) * src.length));
+      let m = 0;
+      for (let k = a; k < b && k < src.length; k++) if (src[k] > m) m = src[k];
+      const h = Math.max(4, Math.pow(clamp(m, 0, 1), 0.72) * 92);
+      const y = 50 - h / 2;
+      d += `M${(j + 0.16).toFixed(2)} ${y.toFixed(1)}h0.68v${h.toFixed(1)}h-0.68z`;
+    }
+    return d;
+  }, [peaks, waveCols]);
+
+  const headX = (p.pos / p.total) * innerW;
+  const setHeadPx = (x: number) => {
+    if (headRef.current) headRef.current.style.transform = `translate3d(${x}px,0,0)`;
+    if (playedRef.current) playedRef.current.style.width = `${x}px`;
+  };
+
+  // Smooth playhead + played-waveform sweep while the transport runs.
+  useEffect(() => {
+    if (!p.playing || !getPosRef.current) return;
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const beat = clamp(getPosRef.current?.() ?? 0, 0, p.total);
+      setHeadPx((beat / Math.max(1e-6, p.total)) * innerW);
+    };
+    tick();
+    return () => {
+      cancelAnimationFrame(raf);
+      const beat = clamp(getPosRef.current?.() ?? p.pos, 0, p.total);
+      setHeadPx((beat / Math.max(1e-6, p.total)) * innerW);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.playing, innerW, p.total]);
 
   // keep the playhead inside the visible scroll window while following
   useEffect(() => {
     const sc = scrollRef.current;
-    const head = headRef.current;
-    if (!sc || !head || !p.follow) return;
-    const x = head.offsetLeft;
+    if (!sc || !p.follow) return;
+    const x = (p.pos / p.total) * innerW;
     if (x < sc.scrollLeft + 60 || x > sc.scrollLeft + sc.clientWidth - 60) {
       sc.scrollTo({ left: clamp(x - sc.clientWidth / 3, 0, sc.scrollWidth - sc.clientWidth), behavior: "smooth" });
     }
-  }, [p.pos, p.follow]);
+  }, [p.pos, p.follow, innerW, p.total]);
 
   const startHandleDrag = (end: "a" | "b") => (e: React.PointerEvent) => {
     e.preventDefault();
@@ -96,39 +199,72 @@ export default function SeekBar(p: Props) {
     window.addEventListener("pointerup", up);
   };
 
-  // Lane drag: click seeks, drag across bars creates a loop (snapped to bars).
+  // Lane drag: click or drag to scrub. Shift-drag across bars creates a loop.
   const laneDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
-    const bar = barAt(e.clientX);
-    dragRef.current = { startBar: bar, moved: false };
+    const beat = beatAt(e.clientX);
+    const bar = Math.floor(beat / 4);
+    const loop = e.shiftKey;
+    dragRef.current = { startBar: bar, moved: false, loop };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setHover({ beat });
+    if (!loop) {
+      setScrubbing(true);
+      p.onSeekBeat(snapBeat(beat));
+    }
   };
   const laneMove = (e: React.PointerEvent) => {
     const inner = scrollRef.current?.firstElementChild as HTMLElement | null;
     if (!inner) return;
     const r = inner.getBoundingClientRect();
-    const beat = clamp(((e.clientX - r.left) / ppb), 0, p.total - 0.01);
+    const beat = clamp((e.clientX - r.left) / ppb, 0, maxBeat);
     const bar = Math.floor(beat / 4);
-    setHover({ x: e.clientX - r.left + (scrollRef.current?.scrollLeft ?? 0), label: `Bar ${bar + 1} · ${fmt((beat * 60) / p.bpm)}` });
+    setHover({ beat });
 
     const d = dragRef.current;
-    if (d) {
+    if (!d) return;
+    if (d.loop) {
       if (Math.abs(bar - d.startBar) >= 1) d.moved = true;
       if (d.moved) setMarquee({ a: Math.min(d.startBar, bar), b: Math.max(d.startBar, bar) });
-      return;
+    } else {
+      seekScrub(beat);
     }
   };
   const laneUp = (e: React.PointerEvent) => {
     const d = dragRef.current;
     dragRef.current = null;
     setMarquee(null);
+    setScrubbing(false);
     if (!d) return;
-    if (d.moved) {
+    if (d.loop && d.moved) {
       const bar = barAt(e.clientX);
       p.onLoopCreate(Math.min(d.startBar, bar), Math.max(d.startBar, bar));
-    } else {
-      p.onSeekBeat(beatAt(e.clientX));
+      return;
     }
+    flushScrub();
+    p.onSeekBeat(snapBeat(beatAt(e.clientX)));
+  };
+  const laneCancel = () => {
+    dragRef.current = null;
+    setMarquee(null);
+    setScrubbing(false);
+    flushScrub();
+  };
+  const laneKey = (e: React.KeyboardEvent) => {
+    let next: number | null = null;
+    const step = e.shiftKey ? 4 : 1;
+    const at = clamp(getPosRef.current?.() ?? p.pos, 0, maxBeat);
+    if (e.key === "ArrowLeft") next = at - step;
+    else if (e.key === "ArrowRight") next = at + step;
+    else if (e.key === "PageDown") next = at - 4;
+    else if (e.key === "PageUp") next = at + 4;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = maxBeat;
+    if (next === null) return;
+    e.preventDefault();
+    flushScrub();
+    p.onSeekBeat(clamp(snapBeat(next), 0, maxBeat));
   };
 
   const zoom = (f: number) => {
@@ -138,25 +274,40 @@ export default function SeekBar(p: Props) {
 
   const loopL = p.loop ? p.loop.a * 4 * ppb : 0;
   const loopR = p.loop ? (p.loop.b + 1) * 4 * ppb : 0;
-  const headX = (p.pos / p.total) * innerW;
-  const showBarNums = ppb >= 7;
-  const showChordNames = ppb >= 14;
+  const hoverX = hover ? clamp(hover.beat * ppb, 0, innerW) : 0;
+  const hoverLabel = hover
+    ? `Bar ${Math.floor(hover.beat / 4) + 1} · Beat ${Math.floor(hover.beat % 4) + 1} · ${fmt((hover.beat * 60) / p.bpm)}`
+    : "";
+  const curBar = clamp(Math.floor(p.pos / 4), 0, Math.max(0, p.bars - 1));
+  const curBeat = clamp(Math.floor(p.pos % 4) + 1, 1, 4);
+  const showBarNums = ppb >= 2.4;
+  const labelEvery = ppb >= 12 ? 1 : ppb >= 10 ? 2 : 4;
+  const showChordNames = ppb >= 11.5;
+  const showBeatGrid = ppb >= 13;
 
   // Stagger chord-change labels across two rows so neighbours never collide.
-  const chordRows: { x: number; name: string; row: number }[] = [];
+  const chordRows: { x: number; name: string; row: number; end: boolean; on: boolean }[] = [];
   {
     let row = 0;
     let lastX = -Infinity;
-    for (const m of p.chordMarks) {
+    let activeIdx = -1;
+    p.chordMarks.forEach((m, i) => { if (m.beat <= p.pos + 1e-6) activeIdx = i; });
+    p.chordMarks.forEach((m, i) => {
       const x = m.beat * ppb;
       if (x - lastX < 34 && showChordNames) { row = row === 0 ? 1 : 0; }
-      chordRows.push({ x, name: m.name, row });
+      chordRows.push({ x, name: m.name, row, end: x > innerW - 44, on: i === activeIdx });
       lastX = x;
-    }
+    });
   }
 
+  const waveSvg = (cls: string) => (
+    <svg className={cls} width={innerW} height="100%" viewBox={`0 0 ${waveCols} 100`} preserveAspectRatio="none" aria-hidden="true">
+      <path d={wavePath} />
+    </svg>
+  );
+
   return (
-    <div className="seekbar" aria-label="Timeline">
+    <div className="seekbar" aria-label="Timeline" data-wave={usingRealWave ? "audio" : "preview"}>
       <div className="sb-scroll" ref={scrollRef}>
         <div className="sb-inner" style={{ width: innerW }}>
           {/* labelled section blocks */}
@@ -177,25 +328,34 @@ export default function SeekBar(p: Props) {
             )}
           </div>
 
-          {/* track lane: markers, loops, playhead, seek surface */}
-          <div className="sb-lane" onPointerDown={laneDown} onPointerMove={laneMove} onPointerUp={laneUp} onPointerLeave={() => setHover(null)}>
-            {/* real-audio waveform, only once decoded audio exists */}
-            {p.wave && p.wave.length > 0 && (
-              <div className="sb-wave" aria-hidden="true">
-                {p.wave.map((v, i) => <i key={i} style={{ height: `${Math.max(6, v * 100)}%` }} />)}
-              </div>
-            )}
+          {/* track lane: waveform, markers, loops, playhead, seek surface */}
+          <div className={`sb-lane ${scrubbing ? "scrubbing" : ""}`} role="slider" tabIndex={0}
+            aria-label="Timeline scrubber" aria-valuemin={1} aria-valuemax={Math.max(1, p.bars)}
+            aria-valuenow={curBar + 1} aria-valuetext={`Bar ${curBar + 1} of ${p.bars}, beat ${curBeat}`}
+            onKeyDown={laneKey}
+            title="Click or drag to seek · Shift-drag across bars to create a loop · Arrow keys move a beat, Shift+Arrow a bar"
+            onPointerDown={laneDown} onPointerMove={laneMove} onPointerUp={laneUp}
+            onPointerCancel={laneCancel} onPointerLeave={() => setHover(null)}>
+            {/* waveform aligned to the beat grid: dim full song + bright played region */}
+            <div className={`sb-wave sb-wave-base ${usingRealWave ? "live" : "preview"}`}>{waveSvg("sb-wave-svg")}</div>
+            <div ref={playedRef} className={`sb-wave sb-wave-played ${usingRealWave ? "live" : "preview"}`} style={{ width: headX }}>
+              {waveSvg("sb-wave-svg")}
+            </div>
+            {/* beat grid (zoomed in) */}
+            {showBeatGrid && Array.from({ length: p.bars * 4 }, (_, b) => (
+              b % 4 !== 0 ? <div key={`beat${b}`} className="sb-beatline" style={{ left: b * ppb }} /> : null
+            ))}
             {/* bar separators + numbers */}
             {Array.from({ length: p.bars }, (_, i) => (
               <div key={i} className="sb-barline" style={{ left: i * pxPerBar }}>
-                {showBarNums && (i % 4 === 0 || ppb >= 16) && <span>{i + 1}</span>}
+                {showBarNums && i % labelEvery === 0 && <span>{i + 1}</span>}
               </div>
             ))}
             <div className="sb-barline end" style={{ left: p.bars * pxPerBar }} />
 
             {/* chord changes — labelled, staggered */}
             {chordRows.map((c, i) => (
-              <span key={i} className={`sb-chord r${c.row} ${showChordNames ? "" : "dot"}`}
+              <span key={i} className={`sb-chord r${c.row} ${showChordNames ? "" : "dot"} ${c.end ? "end" : ""} ${c.on ? "on" : ""}`}
                 style={{ left: c.x }} title={`${c.name} · beat ${Math.round(c.x / ppb) + 1}`}>
                 {showChordNames ? c.name : <i />}
               </span>
@@ -205,16 +365,21 @@ export default function SeekBar(p: Props) {
             {p.named.map((n) => {
               const x = ((n.a + n.b + 1) / 2) * 4 * ppb;
               const w = Math.max(14, (n.b - n.a + 1) * 4 * ppb);
+              // Only show the name when the loop span is wide enough for it;
+              // otherwise a compact diamond marker keeps neighbouring labels clear.
+              const showText = ppb >= 3 && w >= 24 + n.name.length * 5.4;
               return (
-                <button key={n.id} type="button" className="sb-saved" style={{ left: x, maxWidth: w }}
+                <button key={n.id} type="button" className={`sb-saved ${showText ? "" : "dot"}`}
+                  style={{ left: x, maxWidth: w }}
                   title={`Loop “${n.name}” · bars ${n.a + 1}–${n.b + 1} — click to load`}
+                  aria-label={`Loop ${n.name}, bars ${n.a + 1} to ${n.b + 1}`}
                   onClick={(e) => { e.stopPropagation(); p.onLoadLoop(n); }}>
-                  <i /><span>{n.name}</span>
+                  <i />{showText && <span>{n.name}</span>}
                 </button>
               );
             })}
 
-            {/* marquee preview while dragging a new loop */}
+            {/* marquee preview while shift-dragging a new loop */}
             {marquee && (
               <div className="sb-loop preview" style={{ left: marquee.a * pxPerBar, width: (marquee.b - marquee.a + 1) * pxPerBar }}>
                 <span className="sb-marquee-tag">Bars {marquee.a + 1}–{marquee.b + 1}</span>
@@ -224,30 +389,42 @@ export default function SeekBar(p: Props) {
             {/* active loop region + draggable edges */}
             {p.loop && (
               <div className={`sb-loop ${p.loopOn ? "on" : ""} ${marquee ? "dim" : ""}`} style={{ left: loopL, width: Math.max(4, loopR - loopL) }}>
-                <button type="button" className="sb-handle a" style={{ left: 0 }} aria-label="Drag loop start"
+                <button type="button" className="sb-handle a" style={{ left: 0 }} aria-label={`Drag loop start (bar ${p.loop.a + 1})`}
                   onPointerDown={startHandleDrag("a")} title={`A · bar ${p.loop.a + 1} — drag to adjust`} />
-                <button type="button" className="sb-handle b" style={{ left: "100%" }} aria-label="Drag loop end"
+                <button type="button" className="sb-handle b" style={{ left: "100%" }} aria-label={`Drag loop end (bar ${p.loop.b + 1})`}
                   onPointerDown={startHandleDrag("b")} title={`B · bar ${p.loop.b + 1} — drag to adjust`} />
               </div>
             )}
 
+            {/* hover playhead preview */}
+            {hover && <div className="sb-hover" style={{ left: hoverX }} aria-hidden="true" />}
             {/* playhead */}
-            <div className="sb-head" ref={headRef} style={{ left: headX }} />
+            <div className="sb-head" ref={headRef} style={{ transform: `translate3d(${headX}px,0,0)` }} />
           </div>
 
-          {hover && (
-            <div className="sb-tip" style={{ left: clamp(hover.x, 44, innerW - 44) }}>{hover.label}</div>
+          {hover && innerW > 140 && (
+            <div className="sb-tip" style={{ left: clamp(hoverX, 70, innerW - 70) }}>{hoverLabel}</div>
           )}
         </div>
       </div>
 
-      {/* zoom + follow controls */}
+      {/* transport readout + zoom + follow controls */}
       <div className="sb-bar">
         <span className="sb-time">{fmt((p.pos * 60) / p.bpm)} / {fmt((p.total * 60) / p.bpm)}</span>
-        <span className="sb-zoom">
-          <button type="button" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out"><Icon name="minus" size={12} /></button>
-          <button type="button" className="sb-fit" onClick={() => { setZoomTouched(false); setPpb(fitPpb()); }} title="Fit whole song">Fit</button>
-          <button type="button" onClick={() => zoom(1.4)} aria-label="Zoom in"><Icon name="plus" size={12} /></button>
+        <span className="sb-pos" aria-live="off">Bar {curBar + 1}<small>/{p.bars}</small> · Beat {curBeat}</span>
+        {p.loop && <span className="sb-loop-tag" title="Active loop range">A–B {p.loop.a + 1}–{p.loop.b + 1}{p.loopOn ? "" : " (off)"}</span>}
+        <span className="sb-bar-end">
+          {p.onToggleFollow && (
+            <button type="button" className={`sb-follow ${p.follow ? "on" : ""}`} onClick={p.onToggleFollow}
+              aria-pressed={p.follow} title="Keep the playhead scrolled into view">
+              <Icon name="focus" size={11} /><span>Follow</span>
+            </button>
+          )}
+          <span className="sb-zoom">
+            <button type="button" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out" title="Zoom out"><Icon name="minus" size={12} /></button>
+            <button type="button" className="sb-fit" onClick={() => { setZoomTouched(false); setPpb(fitPpb()); }} title="Fit whole song">Fit</button>
+            <button type="button" onClick={() => zoom(1.4)} aria-label="Zoom in" title="Zoom in"><Icon name="plus" size={12} /></button>
+          </span>
         </span>
       </div>
     </div>

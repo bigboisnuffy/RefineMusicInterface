@@ -173,17 +173,20 @@ export function InstrumentDiagram({
   instrument,
   className,
   active = false,
+  showFret = false,
 }: {
   name: string;
   instrument: Instrument;
   className?: string;
   active?: boolean;
+  /** Show the guitar fret shape (e.g. "x32010") under the diagram. */
+  showFret?: boolean;
 }) {
   switch (instrument) {
     case "piano": return <PianoKeys name={name} className={className} active={active} />;
     case "bass": return <BassDiagram name={name} className={className} active={active} />;
     case "ukulele": return <UkuleleDiagram name={name} className={className} active={active} />;
-    case "guitar": return <ChordDiagram name={name} className={className} active={active} />;
+    case "guitar": return <ChordDiagram name={name} className={className} active={active} showFret={showFret} />;
     case "chords": return null;
   }
 }

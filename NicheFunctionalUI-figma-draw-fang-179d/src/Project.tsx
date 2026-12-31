@@ -16,12 +16,14 @@ import {
 } from "./controls";
 import { Icon, Segmented, type IconName } from "./ui";
 import { Switch } from "./components/ui/switch";
+import { Card } from "./components/ui/card";
+import { useEdgeScaleRows } from "./hooks/useEdgeScaleRows";
 import {
   DEFAULT_LAYOUT, LAYOUT_PRESETS, STEMS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
   ROOT_PC_NAMES, saveCustomPreset,
   loadLayout, saveLayout,
   type CentreTab, type CustomPreset, type DockTab, type LayoutPref, type LeftTab, type NamedLoop, type PresetName,
-  type SplitTab, type StemState,
+  type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
   getJob, health, loadResults, REAL_STEPS, startJob,
@@ -31,7 +33,8 @@ import SidePanel from "./SidePanel";
 import Dock, { type LogEntry } from "./Dock";
 import SeekBar from "./SeekBar";
 import { LyricsPane, PianoRoll } from "./centre";
-import Inspector, { type Ramp } from "./Inspector";
+import Inspector from "./Inspector";
+import PlayerControls from "./PlayerControls";
 import ControlLinker from "./ControlLinker";
 import ChordChart, { type ChordEntry } from "./ChordChart";
 import { InstrumentDiagram } from "./InstrumentDiagram";
@@ -94,20 +97,37 @@ const loadChart = (key: string, fallback: Bar[]): Bar[] => {
     p.every((b) => b && Array.isArray(b.cells) && b.cells.every((c) => c && typeof c.name === "string" && typeof c.beat === "number"));
   return ok ? p : fallback;
 };
-// Downsample an AudioBuffer to `n` peak amplitudes for the timeline waveform.
-const peaksFromBuffer = (buf: AudioBuffer, n: number): number[] => {
+// Downsample an AudioBuffer to `n` peak amplitudes laid out on the beat grid
+// (columns are sampled at beat positions so the waveform lines up with bars,
+// not just with the raw audio duration).
+const peaksFromBuffer = (buf: AudioBuffer, n: number, beatTimes?: number[] | null, bpm?: number, totalBeats?: number): number[] => {
   const ch = buf.getChannelData(0);
   const out = new Array<number>(n).fill(0);
-  const block = Math.max(1, Math.floor(ch.length / n));
-  const step = Math.max(1, Math.floor(block / 64));
+  const sr = buf.sampleRate;
+  const dur = buf.duration;
+  const span = totalBeats && totalBeats > 0 ? totalBeats : n;
+  const grid = beatTimes && beatTimes.length > 1 ? beatTimes : null;
+  const secAtBeat = (beat: number) => {
+    if (!grid) return (beat / span) * dur;
+    const i = Math.min(grid.length - 1, Math.max(0, Math.floor(beat)));
+    const j = Math.min(grid.length - 1, i + 1);
+    const a = grid[i], c = grid[j];
+    return a + (c - a) * Math.min(1, Math.max(0, beat - i));
+  };
   for (let i = 0; i < n; i++) {
-    let m = 0;
-    const s = i * block;
-    for (let j = 0; j < block; j += step) {
-      const v = Math.abs(ch[s + j] ?? 0);
-      if (v > m) m = v;
+    const s0 = Math.max(0, Math.min(ch.length - 1, Math.floor(secAtBeat((i / n) * span) * sr)));
+    const s1 = Math.max(s0 + 1, Math.min(ch.length, Math.ceil(secAtBeat(((i + 1) / n) * span) * sr)));
+    const block = s1 - s0;
+    const step = Math.max(1, Math.floor(block / 64));
+    let peak = 0, sum = 0, count = 0;
+    for (let j = s0; j < s1; j += step) {
+      const v = Math.abs(ch[j] ?? 0);
+      if (v > peak) peak = v;
+      sum += v * v;
+      count++;
     }
-    out[i] = m;
+    // Blend peak and RMS so the shape reads as a waveform, not just spikes.
+    out[i] = peak * 0.62 + Math.sqrt(sum / Math.max(1, count)) * 0.9;
   }
   const mx = Math.max(...out, 1e-4);
   return out.map((v) => v / mx);
@@ -186,16 +206,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   // ---- workbench layout & view (persisted; narrow windows start with panels tucked away)
   const [layout, setLayout] = useState<LayoutPref>(() => {
     const saved = loadLayout();
-    const narrow = window.innerWidth < 1280;
-    const noInsp = window.innerWidth < 1500;
+    const narrow = window.innerWidth <= 1000;
+    const tightWin = window.innerWidth <= 1240;
     return {
       ...DEFAULT_LAYOUT, ...saved,
       // Small windows always start collapsed, even if a wider session left panels open.
-      leftTab: narrow ? null : (saved.leftTab ?? "songs"),
-      inspectorOpen: noInsp ? false : (saved.inspectorOpen ?? true),
+      leftTab: narrow ? null : (saved.leftTab ?? null),
+      inspectorOpen: tightWin ? false : (saved.inspectorOpen ?? true),
+      controlsOpen: tightWin ? false : (saved.controlsOpen ?? true),
     };
   });
-  const { leftTab, inspectorOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW, perRow, railOrder, editMode } = layout;
+  const { leftTab, inspectorOpen, controlsOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW, perRow, railOrder, editMode } = layout;
   const setL = useCallback((patch: Partial<LayoutPref> | ((l: LayoutPref) => Partial<LayoutPref>)) =>
     setLayout((l) => ({ ...l, ...(typeof patch === "function" ? patch(l) : patch) })), []);
   const setLeftTab = useCallback((v: LeftTab | null | ((t: LeftTab | null) => LeftTab | null)) =>
@@ -214,6 +235,20 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [ui, setUi] = useState<UiCustomization>(loadCustomization);
+  // Keep the customization sheet's width controls and the resizable workbench
+  // layout in sync — the workbench layout is the live source of truth.
+  const updateUi = useCallback((next: UiCustomization) => {
+    setUi(next);
+    setLayout((l) => {
+      const patch: Partial<LayoutPref> = {};
+      if (next.sideWidth !== l.sideW) patch.sideW = next.sideWidth;
+      if (next.inspectorWidth !== l.inspW) patch.inspW = next.inspectorWidth;
+      return Object.keys(patch).length ? { ...l, ...patch } : l;
+    });
+  }, []);
+  useEffect(() => {
+    setUi((u) => (u.sideWidth === sideW && u.inspectorWidth === inspW ? u : { ...u, sideWidth: sideW, inspectorWidth: inspW }));
+  }, [sideW, inspW]);
   const [customOpen, setCustomOpen] = useState(false);
   const [customPresets, setCustomPresets] = useState<CustomPreset[]>(loadCustomPresets);
   const [query, setQuery] = useState("");
@@ -304,6 +339,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   playingRef.current = playing;
   const anchor = useRef(startBar);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+  useEdgeScaleRows(chartRef, centreTab === "chords");
   const shownBeat = useRef(startBar * 4);
   const headRef = useRef<HTMLDivElement | null>(null);
   const timeRef = useRef<HTMLElement | null>(null);
@@ -339,7 +376,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   // Speed/transpose/loop changes retime or re-pitch the stretch nodes live
   // (speed keeps pitch, transpose keeps speed; drums never transpose).
   // syncStretch is a hoisted function declaration defined further down.
-  useEffect(() => { if (playingRef.current) { syncStretch(); tone.setSpeed(speed); } }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) { syncStretch(); tone.setSpeed(speed); } else tone.setSpeed(speed); }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { tone.setBpm(bpm); }, [bpm, tone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (playingRef.current) syncStretch(); }, [semis]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (playingRef.current) { syncStretch(); const a = loop?.a ?? 0; const b = loop?.b ?? 0; tone.setLoop(loopOn && !!loop, a * 4, (b + 1) * 4); } }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -428,7 +466,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       };
       const mix = await decode(sa.sourceUrl);
       engine.setMixBuffer(mix);
-      setWave(peaksFromBuffer(mix, 480));
+      const gridBeats = (sa.bars?.length ?? bars.length) * 4;
+      setWave(peaksFromBuffer(mix, 480, sa.beats, sa.bpm ?? SONG.bpm, gridBeats));
       engine.stemBufs = {};
       for (const [id, url] of Object.entries(sa.stemUrls)) {
         try { engine.setStemBuffer(id as StemId, await decode(url)); } catch { /* skip undecodable stem */ }
@@ -899,9 +938,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, tone]);
 
-  // Beat-precise seek for the timeline (bar granularity is kept for the chart).
+  // Fine-grained seek for the timeline (fractional beats keep scrubbing smooth;
+  // bar granularity is kept for the chart).
   const seekBeat = useCallback((beat: number) => {
-    const b = clamp(Math.floor(beat), 0, live.current.total - 0.01);
+    const b = clamp(beat, 0, live.current.total - 0.01);
     posRef.current = b;
     anchor.current = Math.floor(b / 4);
     shownBeat.current = b;
@@ -946,6 +986,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     }
     const L = live.current;
     // Configure Tone.js transport
+    tone.setBpm(L.bpm);
     tone.setSpeed(L.speed);
     tone.setMetronome(L.metro);
     tone.setCountIn(L.countOn);
@@ -1038,11 +1079,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     e.preventDefault();
     const x0 = e.clientX;
     const w0 = which === "side" ? layout.sideW : layout.inspW;
-    const min = which === "side" ? 200 : 220;
-    const max = which === "side" ? 480 : 560;
+    const min = which === "side" ? 160 : 170;
+    const max = 300;
     const move = (ev: PointerEvent) => {
       const d = ev.clientX - x0;
-      const w = clamp(w0 + (which === "side" ? d : -d), min, max);
+      const w = clamp(w0 + (which === "insp" ? -d : d), min, max);
       setL(which === "side" ? { sideW: w } : { inspW: w });
     };
     const up = () => {
@@ -1111,11 +1152,12 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         const prev = focusPrev.current;
         setLeftTab(prev?.leftTab ?? "songs");
         setDockOpen(prev?.dockOpen ?? false);
-        setInspectorOpen(prev?.inspectorOpen ?? window.innerWidth >= 1500);
+        setInspectorOpen(prev?.inspectorOpen ?? window.innerWidth > 1240);
       }
     } },
     { id: "panel.left", label: "Toggle side panel", description: "Show or hide the activity side panel.", group: "Layout", run: () => setLeftTab((t) => (t ? null : "songs")) },
     { id: "panel.dock", label: "Toggle bottom dock", description: "Show or hide the keyboard and mixer dock.", group: "Layout", run: () => setDockOpen((v) => !v) },
+    { id: "panel.controls", label: "Toggle player controls", description: "Show or hide the detailed tempo, loop, pitch, click and audio engine controls under the transport.", group: "Layout", run: () => setL((l) => ({ controlsOpen: !l.controlsOpen })) },
     { id: "panel.inspector", label: "Toggle inspector", description: "Show or hide the right-hand inspector.", group: "Layout", run: () => setInspectorOpen((v) => !v) },
     { id: "view.tab.chords", label: "Centre tab: Chords", description: "Show the chord chart in the centre pane.", group: "View", run: () => setL({ centreTab: "chords" }) },
     { id: "view.tab.roll", label: "Centre tab: Piano roll", description: "Show the harmonic piano roll in the centre pane.", group: "View", run: () => setL({ centreTab: "roll" }) },
@@ -1395,7 +1437,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       {((compact && leftTab) || (tight && inspectorOpen)) && (
         <div className="drawer-scrim" onClick={() => {
           if (compact && leftTab) setLeftTab(null);
-          if (tight && inspectorOpen) setInspectorOpen(false);
+          else if (tight && inspectorOpen) setInspectorOpen(false);
         }} />
       )}
 
@@ -1416,7 +1458,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       )}
 
       {/* ---------- stage ---------- */}
-      <main className="stage-c">
+      <main className={`stage-c ${controlsOpen ? "controls-open" : ""}`}>
         <div className="transport-wrap">
           <div className="transport">
             <div className="tp-main">
@@ -1455,7 +1497,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 </div>
               </div>
               {ui.showNowPlayingDiagram && instrument !== "chords" && (
-                <InstrumentDiagram name={diagramName} instrument={instrument} className="now-cd" active />
+                <InstrumentDiagram key={`${instrument}:${diagramName}`} name={diagramName} instrument={instrument} className="now-cd"
+                  active={ui.showFingerHighlight} showFret={ui.showFretTextOnBlocks} />
               )}
             </div>
 
@@ -1471,6 +1514,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 <button type="button" className="speed-val" onClick={() => run("speed.reset")} title="Reset speed to 100%"><b>{speed}%</b><small>{effBpm} bpm</small></button>
                 <button type="button" onClick={() => run("speed.up")} aria-label="Faster by 5%"><Icon name="plus" size={13} /></button>
               </div>
+              <button type="button" className={`chip-toggle ${controlsOpen ? "on" : ""}`} onClick={() => setL((l) => ({ controlsOpen: !l.controlsOpen }))}
+                aria-expanded={controlsOpen} aria-controls="player-controls" title={`Player controls · ${keyOf("panel.controls")}`} data-command="panel.controls">
+                <Icon name="sliders" size={13} /><span>Controls</span>
+              </button>
               {stretchErr && (
                 <span className="stretch-error" role="alert" title={stretchErr}>
                   <Icon name="x" size={13} />
@@ -1482,14 +1529,32 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           </div>
         </div>
 
-        {ui.showTimeline && (
-        <SeekBar
-          bars={bars.length} total={total} pos={pos} bpm={bpm}
-          loop={loop} loopOn={loopOn} named={named}
-          sections={sections} sectionsReady={sectionsReady} sectionsPending={!analysis}
-          chordMarks={chordMarks} follow={follow} wave={wave}
-          onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoopCreate={loopCreate}
-          onLoadLoop={loadLoop} onSectionLoop={setSectionLoop} />
+        {/* Player controls open as a drawer inside the timeline card so both
+            read as one panel instead of a floating card hovering above it. */}
+        {(ui.showTimeline || controlsOpen) && (
+        <div className={`timeline-dock ${ui.showTimeline ? "" : "no-timeline"} ${controlsOpen ? "has-controls" : ""}`}>
+          {controlsOpen && (
+            <PlayerControls
+              speed={speed} effBpm={effBpm} semis={semis} capo={capo} simple={simple} keyInfo={keyInfo}
+              loop={loop} loopOn={loopOn} ramp={ramp} repeats={repeats}
+              metro={metro} countOn={countOn} curBar={curBar} ui={ui}
+              setSpeed={(v) => setSpeed(clamp(v, 40, 150))} setLoopOn={setLoopOn}
+              shiftLoop={shiftLoop} setRepeats={setRepeats} setRamp={setRamp}
+              setMetro={setMetro} setCountOn={setCountPref} setSimple={setSimple} onUiChange={updateUi}
+              run={run} onClose={() => setL({ controlsOpen: false })} />
+          )}
+          {ui.showTimeline && (
+            <SeekBar
+              bars={bars.length} total={total} pos={pos} bpm={bpm}
+              loop={loop} loopOn={loopOn} named={named}
+              sections={sections} sectionsReady={sectionsReady} sectionsPending={!analysis}
+              chordMarks={chordMarks} follow={follow} wave={wave}
+              playing={playing} getPos={() => posRef.current}
+              onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoopCreate={loopCreate}
+              onLoadLoop={loadLoop} onSectionLoop={setSectionLoop}
+              onToggleFollow={() => setFollow((v) => !v)} />
+          )}
+        </div>
         )}
 
         {/* ---------- centre tabs ---------- */}
@@ -1523,7 +1588,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         <div className={`centre-body ${split ? "split" : ""}`}>
           <section className="pane" aria-label={centreTab === "chords" ? "Chord chart" : centreTab === "roll" ? "Piano roll" : "Lyrics"}>
             {centreTab === "chords" && (
-            <div className="chart">
+            <div className="chart" ref={chartRef}>
           {Array.from({ length: Math.ceil(bars.length / perRow) }, (_, r) => (
             <div key={r} className="chart-row" style={{ ["--per" as any]: perRow }} ref={(el) => { rowRefs.current[r] = el; }}>
               {bars.slice(r * perRow, r * perRow + perRow).map((bar, k) => {
@@ -1534,8 +1599,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                 const singleName = bar.cells.length === 1 && editing?.bar !== bi ? disp(bar.cells[0].name) : null;
                 const singleShape = singleName && capo > 0 ? transposeChord(singleName, -capo, flats) : singleName;
                 return (
-                  <div key={bi}
-                    className={`bar-card ${isCur ? "cur" : ""} ${inLoop ? (loopOn ? "loop" : "loop-off") : ""} ${loop && bi === loop.a ? "la" : ""} ${loop && bi === loop.b ? "lb" : ""}`}
+                  <Card key={bi}
+                    className={`bar-card gap-0 py-0 shadow-none ${bar.cells.length > 1 ? "multi" : ""} ${isCur ? "cur" : ""} ${inLoop ? (loopOn ? "loop" : "loop-off") : ""} ${loop && bi === loop.a ? "la" : ""} ${loop && bi === loop.b ? "lb" : ""}`}
                     onClick={(e) => barClick(bi, e)}>
                     <div className="bar-top">
                       {ui.showBarNumbers && <span className="bar-no">{String(bi + 1).padStart(2, "0")}</span>}
@@ -1579,6 +1644,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                                   </>
                                 )}
                                 {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
+                                {bar.cells.length > 1 && instrument !== "chords" && ui.showSplitDiagrams &&
+                                  (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && isCur && curEvent.cell === ci)) && (
+                                  <InstrumentDiagram
+                                    name={instrument === "guitar" && capo > 0 ? transposeChord(name, -capo, flats) : name}
+                                    instrument={instrument} className="bar-cd bar-cd-split"
+                                    active={isCur && curEvent.cell === ci && ui.showFingerHighlight}
+                                    showFret={ui.showFretTextOnBlocks} />
+                                )}
                               </>
                             )}
                           </div>
@@ -1589,13 +1662,15 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
                       (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && isCur)) && (
                       <InstrumentDiagram
                         name={instrument === "guitar" ? (singleShape ?? singleName) : singleName}
-                        instrument={instrument} className="bar-cd" active={isCur} />
+                        instrument={instrument} className="bar-cd" active={isCur && ui.showFingerHighlight}
+                        showFret={ui.showFretTextOnBlocks} />
                     )}
                     </div>
                     {ui.showBeatDots && <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
                     {lyricsReady && showLyrics && <div className="bar-lyric">{bar.lyric ?? "\u00A0"}</div>}
                     {isCur && <div className="bar-head" ref={(el) => { headRef.current = el; if (el) el.style.transform = `translate3d(${(posRef.current % 4) * 25}cqw,0,0)`; }} />}
-                  </div>
+                    {isCur && <span key={`${curEvent.start}:${curName}`} className="bar-chord-flash" aria-hidden="true" />}
+                  </Card>
                 );
               })}
             </div>
@@ -1642,12 +1717,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
       {/* ---------- inspector ---------- */}
       {inspectorOpen && (
-        <Inspector semis={semis} capo={capo} simple={simple} speed={speed} loop={loop} loopOn={loopOn} ramp={ramp} repeats={repeats}
-          metro={metro} countOn={countOn} follow={follow} showLyrics={showLyrics} perRow={perRow} curBar={curBar} effBpm={effBpm}
-          keyInfo={keyInfo} closedSecs={closedSecs} toggleSec={toggleSec} run={run} setSimple={setSimple} setSpeed={setSpeed}
-          setLoopOn={setLoopOn} shiftLoop={shiftLoop} setRepeats={setRepeats} setRamp={setRamp} setMetro={setMetro}
-          setCountOn={setCountPref} setPerRow={setPerRow} setFollow={setFollow} setShowLyrics={setShowLyrics}
-          ui={ui} onUiChange={setUi} onOpenCustomize={() => setCustomOpen(true)}
+        <Inspector
+          follow={follow} showLyrics={showLyrics} perRow={perRow}
+          closedSecs={closedSecs} toggleSec={toggleSec} run={run}
+          setPerRow={setPerRow} setFollow={setFollow} setShowLyrics={setShowLyrics}
+          ui={ui} onUiChange={updateUi} onOpenCustomize={() => setCustomOpen(true)}
           instrument={prefs.instrument} onInstrument={(v) => { const s = { ...loadSettings(), instrument: v }; saveSettings(s); setPrefs(loadSettings()); }}
           diagramName={diagramName}
           onPreset={applyPreset} onResizeStart={startResize("insp")}
@@ -1752,7 +1826,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
           onClose={() => setSheetOpen(false)} />
       )}
       {customOpen && (
-        <CustomizeSheet value={ui} onChange={setUi} onClose={() => setCustomOpen(false)} />
+        <CustomizeSheet value={ui} onChange={updateUi} onClose={() => setCustomOpen(false)} />
       )}
     </div>
   );
