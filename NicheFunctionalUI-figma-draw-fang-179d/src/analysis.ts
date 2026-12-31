@@ -62,6 +62,13 @@ export async function getJob(id: string): Promise<JobView> {
   return r.json();
 }
 
+/** Run more steps on a finished job; the server merges them into its results. */
+export async function addSteps(id: string, steps: RealStepId[]): Promise<JobView> {
+  const r = await fetch(`/api/jobs/${id}/steps`, { method: "POST", body: new URLSearchParams({ steps: steps.join(",") }) });
+  if (!r.ok) throw new Error(`server rejected the extra steps (${r.status}): ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
 type RawAnalysis = {
   stems?: Record<string, string>;
   beats?: { beats: number[]; downbeats: number[]; tempo_bpm: number | null };
@@ -98,6 +105,25 @@ export function harteToApp(harte: string): string {
   // Harte slash bass is a scale degree (e.g. /3), not a note name — only keep
   // it when it already looks like a note.
   if (/^[A-G][#b]?$/.test(bass)) out += "/" + bass;
+  return out;
+}
+
+/** Repair detector glitches so bar counting stays on the downbeats: a beat
+    that lands far too soon after its predecessor is a double trigger and is
+    dropped; a gap long enough to have swallowed a beat gets interpolated
+    ones. Without this one extra beat shifts every later bar by a beat. */
+export function cleanBeats(beats: number[]): number[] {
+  if (beats.length < 3) return beats;
+  const gaps = beats.slice(1).map((b, i) => b - beats[i]).filter((d) => d > 0).sort((a, b) => a - b);
+  const med = gaps[Math.floor(gaps.length / 2)] || 0.5;
+  const out = [beats[0]];
+  for (let i = 1; i < beats.length; i++) {
+    const prev = out[out.length - 1];
+    const gap = beats[i] - prev;
+    const n = Math.round(gap / med);
+    for (let k = 1; k < n; k++) out.push(prev + (gap * k) / n);
+    if (gap > med * 0.5) out.push(beats[i]);
+  }
   return out;
 }
 
@@ -138,7 +164,9 @@ export async function loadResults(job: JobView): Promise<SongAnalysis> {
     if (rel) stemUrls[s] = fileUrl(job.id, `out/${rel}`);
   }
 
-  const beats = raw.beats?.beats ?? null;
+  const rawBeats = raw.beats?.beats ?? null;
+  // The repaired grid is what the chart and the playhead both use.
+  const beats = rawBeats ? cleanBeats(rawBeats) : null;
   return {
     jobId: job.id,
     audioName: job.audioName ?? "audio",

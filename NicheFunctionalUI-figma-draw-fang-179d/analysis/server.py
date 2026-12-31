@@ -77,7 +77,10 @@ def _run_job(job_id: str, audio: Path, steps: list[str]) -> None:
     cmd = [sys.executable, str(HERE / "analyze.py"), str(audio), "-o", str(out_dir)]
     if set(steps) != set(STEP_IDS):
         cmd += ["--only", ",".join(steps)]
-    job["steps"] = {s: {"state": "queued"} for s in steps}
+    # Merge rather than replace: extra steps run on a finished job keep the
+    # record of the ones already done.
+    job["steps"] = {**job.get("steps", {}), **{s: {"state": "queued"} for s in steps}}
+    job["log"].append("")
     proc = subprocess.Popen(cmd, cwd=str(HERE.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
     current = None
     try:
@@ -196,6 +199,36 @@ async def create_job(file: UploadFile | None = File(None), path: str | None = Fo
         job["audioPath"] = str(served)
         audio = served
     threading.Thread(target=_run_job, args=(job_id, audio, wanted), daemon=True).start()
+    return JSONResponse(_public(job), status_code=202)
+
+
+@app.post("/api/jobs/{job_id}/steps")
+async def add_steps(job_id: str, steps: str = Form(...)):
+    """Run more steps on an existing job. analyze.py folds in whatever the job's
+    output folder already holds, so the result is one merged analysis.json —
+    e.g. beats/chords/key first for a quick chart, Demucs stems afterwards."""
+    wanted = [s.strip() for s in steps.split(",") if s.strip()]
+    bad = [s for s in wanted if s not in STEP_IDS]
+    if bad or not wanted:
+        raise HTTPException(400, f"steps must be a non-empty subset of {STEP_IDS}; got {wanted}")
+    job = JOBS.get(job_id)
+    if job is None:
+        # Survived a server restart: rebuild the minimum _run_job needs.
+        jdir = _job_path(job_id)
+        if not (jdir / "job.json").is_file():
+            raise HTTPException(404, "unknown job")
+        persisted = json.loads((jdir / "job.json").read_text(encoding="utf-8"))
+        job = {**persisted, "log": [], "audioPath": None}
+        JOBS[job_id] = job
+    if job["state"] in ("queued", "running"):
+        raise HTTPException(409, "job is still running")
+    sources = sorted(_job_path(job_id).glob("source.*"))
+    if not sources:
+        raise HTTPException(404, "source audio missing for this job")
+    job["audioPath"] = str(sources[0])
+    job["state"] = "queued"
+    job["error"] = None
+    threading.Thread(target=_run_job, args=(job_id, Path(job["audioPath"]), wanted), daemon=True).start()
     return JSONResponse(_public(job), status_code=202)
 
 

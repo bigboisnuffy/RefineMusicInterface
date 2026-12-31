@@ -13,6 +13,13 @@ export type Track = {
   practised: string;
   /** True when the bundled demo chart and stems belong to this track. */
   demo?: boolean;
+  /**
+   * The picked audio File for local imports; the project screen runs the real
+   * analysis from it. File objects cannot be JSON-serialised, so if track
+   * persistence is ever added, strip `file` before saving — a reloaded track
+   * just has no file and stays "Detecting" until analysed again.
+   */
+  file?: File;
 };
 
 const COVERS = ["#3b4d6b", "#5c4166", "#2f5b58", "#6b4a3a", "#45543d", "#4d5069", "#63434b"];
@@ -285,9 +292,10 @@ export function Settings() {
   );
 }
 
-export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (title: string, source: string) => void }) {
+export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (title: string, source: string, file?: File) => void }) {
   const [url, setUrl] = useState("");
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const OK = /\.(mp3|wav|flac|ogg|m4a)$/i;
@@ -302,9 +310,11 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
     if (!files) return;
     const f = [...files].find((x) => OK.test(x.name));
     if (!f) return setErr("Use MP3, WAV, FLAC, OGG or M4A files.");
-    onAdd(f.name.replace(OK, "").replace(/[_-]+/g, " "), "file");
+    onAdd(f.name.replace(OK, "").replace(/[_-]+/g, " "), "file", f);
   };
-  const link = () => {
+  // A direct link is downloaded here and analysed like a local file, so it
+  // gets real results too. The host has to allow cross-origin requests.
+  const link = async () => {
     let u: URL;
     try { u = new URL(url.trim()); } catch { return setErr("That is not a valid link."); }
     if (u.protocol !== "http:" && u.protocol !== "https:") return setErr("Use an http or https link to an audio file.");
@@ -313,7 +323,19 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
     const raw = u.pathname.split("/").pop() || "Untitled";
     let decoded = raw;
     try { decoded = decodeURIComponent(raw); } catch { /* keep the raw filename if the link has stray % signs */ }
-    onAdd(decoded.replace(OK, "").replace(/[_-]+/g, " "), "link");
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await fetch(u.href);
+      if (!r.ok) throw new Error(`the server answered ${r.status}`);
+      const blob = await r.blob();
+      if (!blob.size) throw new Error("the file is empty");
+      onAdd(decoded.replace(OK, "").replace(/[_-]+/g, " "), "link", new File([blob], raw, { type: blob.type || "application/octet-stream" }));
+    } catch (e) {
+      setErr(`Could not download that audio (${e instanceof Error ? e.message : e}). The host must allow cross-origin requests — save the file and add it locally instead.`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -342,9 +364,9 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (t
             <Icon name="link" size={15} />
             <input placeholder="https://example.com/song.mp3" value={url}
               onChange={(e) => { setUrl(e.target.value); setErr(""); }}
-              onKeyDown={(e) => e.key === "Enter" && link()} />
+              onKeyDown={(e) => e.key === "Enter" && !busy && void link()} />
           </label>
-          <button className="btn btn-primary" onClick={link} disabled={!url.trim()}>Add</button>
+          <button className="btn btn-primary" onClick={() => void link()} disabled={!url.trim() || busy}>{busy ? "Downloading…" : "Add"}</button>
         </div>
         {err && <p className="err" role="alert"><Icon name="info" size={13} />{err}</p>}
         <p className="sheet-note">YouTube and Spotify links are left out because downloading from them breaks their terms. Direct audio links keep everything above board.</p>

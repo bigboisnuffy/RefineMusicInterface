@@ -2,8 +2,11 @@ import * as Tone from "tone";
 
 /**
  * Tone.js transport wrapper: the sample-accurate position clock the whole
- * player is driven from. The AudioContext is shared with the stretch engine
- * and the synth Engine, so there is exactly one audio clock.
+ * player is driven from. Positions are in *song seconds* (not beats), so a
+ * song whose tempo drifts still maps onto its detected beats — Project.tsx
+ * converts between seconds and beats through the beat map. The AudioContext
+ * is shared with the stretch engine and the synth Engine, so there is exactly
+ * one audio clock.
  *
  * Deliberately nothing else lives here: metronome clicks, count-in, the demo
  * backing and the loop wrap are all scheduled by Project.tsx on this clock
@@ -40,66 +43,82 @@ export class ToneTransport {
   /** Set detected beat times (from analysis) — kept for diagnostics/timing. */
   setBeatTimes(times: number[], bpm: number) {
     this.beatTimes = times;
-    this.setBpm(bpm);
+    this.bpm = bpm;
   }
 
-  /** Real seconds per beat at the current tempo and playback speed. */
-  private secondsPerBeat() {
-    return 60 / (this.bpm * (this.speed / 100));
-  }
-
-  /** Set the song tempo. Keeps the current beat if the transport is running. */
+  /** Set the song tempo. Positions are in song seconds, so the clock is unaffected. */
   setBpm(bpm: number) {
-    const next = Math.max(1, bpm);
-    if (next === this.bpm) return;
-    const running = Tone.getTransport().state === "started";
-    const beat = running ? this.getPositionBeats() : 0;
-    this.bpm = next;
-    if (running) Tone.getTransport().seconds = beat * this.secondsPerBeat();
+    this.bpm = Math.max(1, bpm);
   }
 
+  /** Set the playback speed, keeping the song position if the transport is running. */
   setSpeed(pct: number) {
     const next = Math.max(1, pct);
     if (next === this.speed) return;
-    const running = Tone.getTransport().state === "started";
-    const beat = running ? this.getPositionBeats() : 0;
+    const sec = this.getPositionSec();
     this.speed = next;
-    if (running) Tone.getTransport().seconds = beat * this.secondsPerBeat();
+    if (this.isRunning()) this.restartAt(sec);
   }
 
-  /** Start transport from a beat position, optionally after a count-in delay. */
-  async start(fromBeat = 0, delaySeconds = 0) {
+  /** Tone's untimed calls run on its "now", which is 100 ms ahead of the audio
+      clock (its lookahead) — an untimed stop() right after a start scheduled on
+      the raw clock would land *after* it and kill it. So every call here passes
+      an explicit AudioContext time. */
+  private isRunning() {
+    return Tone.getTransport().state === "started";
+  }
+
+  /** Stop and start in the same instant at a song position: applies at once,
+      unlike the `seconds` setter (which also takes effect one lookahead later). */
+  private restartAt(fromSec: number) {
+    const transport = Tone.getTransport();
+    const now = this.ctx!.currentTime;
+    transport.stop(now);
+    transport.start(now, fromSec / (this.speed / 100));
+  }
+
+  /** Start transport from a song position (seconds) at a context time. The
+      caller owns `at` so the count-in clicks and the first scheduled beats
+      share one base. */
+  async start(fromSec = 0, at?: number) {
     if (!this.ctx) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
     const transport = Tone.getTransport();
-    transport.stop();
-    transport.start(delaySeconds > 0 ? `+${delaySeconds}` : undefined, fromBeat * this.secondsPerBeat());
+    transport.stop(this.ctx.currentTime);
+    transport.start(at ?? this.ctx.currentTime, fromSec / (this.speed / 100));
     this.status = "started";
+  }
+
+  /** Drop a scheduled start (paused during the count-in) without firing onStop. */
+  cancelStart() {
+    Tone.getTransport().stop(this.ctx?.currentTime);
+    this.status = "stopped";
   }
 
   /** Stop transport and reset the position. */
   stop() {
-    Tone.getTransport().stop();
+    Tone.getTransport().stop(this.ctx?.currentTime);
     this.status = "stopped";
     this.callbacks?.onStop();
   }
 
   /** Pause transport, keeping the position. */
   pause() {
-    Tone.getTransport().pause();
+    Tone.getTransport().pause(this.ctx?.currentTime);
     this.status = "stopped";
   }
 
-  /** Seek to a beat position. */
-  seek(beat: number) {
-    // getPositionBeats() scales transport seconds by tempo and speed, so store
-    // the real-time equivalent of the requested beat.
-    Tone.getTransport().seconds = beat * this.secondsPerBeat();
+  /** Seek to a song position (seconds) while running. */
+  seek(sec: number) {
+    this.restartAt(sec);
   }
 
-  /** Current transport position in beats. */
-  getPositionBeats(): number {
-    return (Tone.getTransport().seconds * this.bpm * this.speed) / 6000;
+  /** Current transport position in song seconds, at the real audio time.
+      `transport.seconds` is evaluated at Tone's "now" — the audio clock plus
+      its lookahead — which would keep the playhead 100 ms ahead of the sound. */
+  getPositionSec(): number {
+    const wall = Tone.getTransport().seconds - Tone.getContext().lookAhead;
+    return Math.max(0, (wall * this.speed) / 100);
   }
 
   /** Detected beat times, if analysis provided them. */
@@ -111,7 +130,7 @@ export class ToneTransport {
 
   /** Clean up. */
   dispose() {
-    Tone.getTransport().stop();
+    Tone.getTransport().stop(this.ctx?.currentTime);
     this.ctx = null;
     this.status = "idle";
   }

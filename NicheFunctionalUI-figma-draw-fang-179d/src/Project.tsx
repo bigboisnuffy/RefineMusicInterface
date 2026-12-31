@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { loadSettings, prefersReducedMotion, saveSettings } from "./settings";
 import { applyCustomizationToRoot, loadCustomization, saveCustomization, type UiCustomization } from "./customize";
 import type { Track } from "./Screens";
@@ -17,7 +18,6 @@ import {
 import { Icon, Segmented, type IconName } from "./ui";
 import { Switch } from "./components/ui/switch";
 import { Card } from "./components/ui/card";
-import { useEdgeScaleRows } from "./hooks/useEdgeScaleRows";
 import {
   DEFAULT_LAYOUT, LAYOUT_PRESETS, STEMS, clamp, deleteCustomPreset, fmt, HI, LO, loadCustomPresets,
   ROOT_PC_NAMES, saveCustomPreset,
@@ -26,7 +26,7 @@ import {
   type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
-  getJob, health, loadResults, REAL_STEPS, startJob,
+  addSteps, getJob, health, loadResults, REAL_STEPS, startJob,
   type JobView, type RealStepId, type SongAnalysis,
 } from "./analysis";
 import SidePanel from "./SidePanel";
@@ -97,6 +97,9 @@ const loadChart = (key: string, fallback: Bar[]): Bar[] => {
     p.every((b) => b && Array.isArray(b.cells) && b.cells.every((c) => c && typeof c.name === "string" && typeof c.beat === "number"));
   return ok ? p : fallback;
 };
+// Blank scaffold for imported songs — the real chart arrives from analysis
+// ("N" is the standard no-chord label, so nothing sounds until then).
+const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{ beat: 0, name: "N" }] }));
 // Downsample an AudioBuffer to `n` peak amplitudes laid out on the beat grid
 // (columns are sampled at beat positions so the waveform lines up with bars,
 // not just with the raw audio duration).
@@ -138,11 +141,13 @@ const loadNamedLoops = (key: string): NamedLoop[] | null => {
   return Array.isArray(p) && p.every((n) => n && typeof n.name === "string" && Number.isFinite(n.a) && Number.isFinite(n.b)) ? p : null;
 };
 
-export default function Project({ track, backLabel = "Back", onBack, start }: { track: Track; backLabel?: string; onBack: () => void; start?: Start }) {
+export default function Project({ track, backLabel = "Back", onBack, start, onAnalysed }: {
+  track: Track; backLabel?: string; onBack: () => void; start?: Start;
+  /** Called once analysis has a key and tempo, so the library can show them. */
+  onAnalysed?: (info: { key: string; bpm: number }) => void;
+}) {
   const title = track.title;
   const artist = track.artist;
-  // Only the bundled demo track has a real chart and synth; other library entries open an honest notice.
-  const available = track.demo === true;
   const [prefs, setPrefs] = useState(loadSettings);
   const engineRef = useRef<Engine | null>(null);
   if (!engineRef.current) engineRef.current = new Engine();
@@ -164,7 +169,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   // ---- song & edit history
   const cKey = chartKey(title);
   const lKey = loopsKey(title);
-  const [bars, setBars] = useState<Bar[]>(() => loadChart(cKey, SONG.bars));
+  const [bars, setBars] = useState<Bar[]>(() => loadChart(cKey, track.demo ? SONG.bars : blankBars()));
   const total = bars.length * 4;
   const [past, setPast] = useState<Bar[][]>([]);
   const [future, setFuture] = useState<Bar[][]>([]);
@@ -292,7 +297,9 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const songKeyPc = analysis?.key ? Math.max(0, pcOf(analysis.key.key)) : SONG.keyPc;
   const keyPc = (songKeyPc + semis + 120) % 12;
   const bpm = analysis?.bpm ?? SONG.bpm;
-  const flats = prefersFlats(keyPc);
+  // Spell accidentals the way the key signature does: a minor key goes by its
+  // relative major's signature, so D minor reads Bb, not A#.
+  const flats = prefersFlats(analysis?.key?.mode === "minor" ? (keyPc + 3) % 12 : keyPc);
   const disp = useCallback(
     (name: string) => transposeChord(simple ? simplifyChord(name) : name, semis, flats),
     [simple, semis, flats],
@@ -334,14 +341,13 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null };
   const posRef = useRef(startBar * 4);
 
-  const countRef = useRef({ n: 0, acc: 0, active: false });
+  const countRef = useRef({ n: 0, acc: 0, active: false, t0: 0, spb: 0.5, shown: 0 });
   const countTimers = useRef<number[]>([]);
   const playingRef = useRef(false);
   playingRef.current = playing;
   const anchor = useRef(startBar);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const chartRef = useRef<HTMLDivElement | null>(null);
-  useEdgeScaleRows(chartRef, centreTab === "chords");
   const shownBeat = useRef(startBar * 4);
   const headRef = useRef<HTMLDivElement | null>(null);
   const timeRef = useRef<HTMLElement | null>(null);
@@ -439,15 +445,28 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   };
 
   // Decode the source mix + stems, load them into the stretch engine, and activate the results.
+  // A second pass on the same job (stems after the quick steps) only adds
+  // audio — it never resets the chart or the playhead under the player.
+  const appliedAnalysis = useRef("");
   const applyAnalysis = useCallback(async (sa: SongAnalysis) => {
+    const sameJob = appliedAnalysis.current === sa.jobId;
+    appliedAnalysis.current = sa.jobId;
     setAnalysis(sa);
     setKeyMode(sa.key?.mode === "minor" ? "minor" : "major");
     stopRealAudio();
     setStretchErr(null);
-    if (sa.bars && sa.bars.length) {
-      setPast([]); setFuture([]); setBars(sa.bars);
-      writeJSON(chartKey(`file:${sa.audioName}`), sa.bars);
-      seekBeat(0);
+    if (!sameJob) {
+      if (sa.bars && sa.bars.length) {
+        setPast([]); setFuture([]);
+        // Edits from last time this analysis was open survive a re-open. A new
+        // analysis run is a new job, so it starts from fresh results.
+        const ck = chartKey(`file:${sa.audioName}:${sa.jobId}`);
+        const detected = loadChart(ck, sa.bars);
+        setBars(detected);
+        writeJSON(ck, detected);
+        seekBeat(0);
+      }
+      if (sa.key) onAnalysed?.({ key: `${sa.key.key} ${sa.key.mode}`, bpm: sa.bpm ?? 0 });
     }
     // Configure Tone.js transport with detected beat times
     if (sa.beats && sa.beats.length > 1) {
@@ -525,10 +544,24 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine]);
 
-  // Server health + restore the last analysed job for this song.
+  // Server health + restore the last analysed job for this song. Imported
+  // files start their first analysis automatically once the server answers:
+  // beats, chords and key first (about a minute) so the chart shows up soon,
+  // then Demucs stems in the background on the same job.
+  const autoStartRef = useRef(false);
+  const autoStems = useRef(false);
+  const autoAnalyse = () => {
+    autoStartRef.current = true;
+    autoStems.current = true;
+    onStartJob(track.file!, ["beats", "chords", "key"]);
+  };
   useEffect(() => {
     let dead = false;
-    health().then((ok) => { if (!dead) setServerOk(ok); });
+    health().then((ok) => {
+      if (dead) return;
+      setServerOk(ok);
+      if (ok && track.file && !autoStartRef.current && !readJSON<string>(analysisKey)) autoAnalyse();
+    });
     const saved = readJSON<string>(analysisKey);
     if (saved) {
       getJob(saved)
@@ -544,20 +577,50 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll the running job; apply results when it finishes.
+  // If the analysis server was not up when the song opened, keep asking until
+  // it is, then start the import's first analysis.
+  useEffect(() => {
+    if (!track.file || job || analysis) return;
+    const t = window.setInterval(() => {
+      health().then((ok) => {
+        setServerOk(ok);
+        if (ok && !autoStartRef.current && !readJSON<string>(analysisKey)) {
+          window.clearInterval(t);
+          autoAnalyse();
+        }
+      });
+    }, 4000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!track.file, !!job, !!analysis]);
+
+  // Poll the running job; apply results each time a new set of steps finishes
+  // (the automatic import runs stems as a second pass on the same job).
   const appliedJob = useRef("");
   useEffect(() => {
     if (!job || job.state === "done" || job.state === "error") return;
+    let busy = false;
     const t = window.setInterval(async () => {
+      if (busy) return;
       try {
         const j = await getJob(job.id);
         setJob(j);
         feedJobLog(j);
-        if (j.state === "done" && appliedJob.current !== j.id) {
-          appliedJob.current = j.id;
-          await applyAnalysis(await loadResults(j));
+        const sig = `${j.id}:${Object.keys(j.steps).filter((s) => j.steps[s as RealStepId]?.state === "done").sort().join(",")}`;
+        if (j.state === "done" && appliedJob.current !== sig) {
+          busy = true;
+          const sa = await loadResults(j);
+          await applyAnalysis(sa);
+          appliedJob.current = sig;
+          if (autoStems.current && !sa.hasStems) {
+            autoStems.current = false;
+            const t = (Date.now() - t0Ref.current) / 1000;
+            setLog((l) => [...l.slice(-199), { t, msg: "Chart ready — splitting stems in the background (a few minutes on CPU); playback keeps working meanwhile.", kind: "ok" }]);
+            setJob(await addSteps(j.id, ["demucs"]));
+          }
         }
       } catch { /* transient poll failure */ }
+      busy = false;
     }, 1000);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -565,7 +628,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // ---- editing
   // Analysed songs keep their own chart; the demo song uses the title key.
-  const saveKey = analysis ? chartKey(`file:${analysis.audioName}`) : cKey;
+  const saveKey = analysis ? chartKey(`file:${analysis.audioName}:${analysis.jobId}`) : cKey;
   const commit = (next: Bar[]) => {
     setPast((p) => [...p.slice(-49), bars]);
     setFuture([]);
@@ -614,14 +677,15 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // ---- audio per beat, scheduled at an absolute AudioContext time so the
   // metronome and demo backing keep running while the window is hidden.
-  const onBeatAt = (b: number, t: number) => {
+  // `dur` is the wall-clock length of this beat (it varies with the tempo map).
+  const onBeatAt = (b: number, t: number, dur: number) => {
     const L = live.current;
     if (L.metro) engine.click(b % 4 === 0, t);
     // Real analysed audio replaces the synth backing; the metronome click stays.
     if (L.realAudio || !L.midiPlayback || !engine.ctx) return;
     const ev = L.events.find((e: any) => e.start <= b && b < e.end);
     if (!ev) return;
-    const bd = 60 / (L.bpm * (L.speed / 100));
+    const bd = dur;
     const name = L.disp(ev.name);
     const pcs = chordTones(name);
     const near = (pc: number, base: number) => base + ((pc - (base % 12) + 12) % 12);
@@ -636,41 +700,50 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
   // Lookahead scheduler: rAF stops in hidden tabs, so beats are queued ~1.2 s
   // ahead on the audio clock from both the frame loop and a backup interval.
+  // Beat times come from the tempo map (secAtBeat), so on an analysed song the
+  // click lands on the detected beats even when the tempo drifts.
   const schedRef = useRef({ nextBeat: 0, nextT: 0 });
-  const beatSeconds = () => 60 / (live.current.bpm * (live.current.speed / 100));
   const LOOKAHEAD_S = 1.2;
+  // Wall-clock time from beat `a` to beat `b` (b > a, no loop wrap between).
+  const beatsSpan = (a: number, b: number) => (secAtBeat(b) - secAtBeat(a)) / (live.current.speed / 100);
 
   const pumpScheduler = () => {
     const ctx = engine.ctx;
-    if (!ctx || ctx.state !== "running" || !playingRef.current || countRef.current.active) return;
+    if (!ctx || ctx.state !== "running" || !playingRef.current) return;
     const L = live.current;
     let { nextBeat: bi, nextT: t } = schedRef.current;
-    const bd = beatSeconds();
+    const loop = L.loopOn && L.loop ? L.loop : null;
     // Fast-forward past beats whose slot was missed (e.g. after a resume) so
     // nothing bursts — the playhead position is authoritative anyway.
-    if (t < ctx.currentTime - 0.05) {
-      const skip = Math.ceil((ctx.currentTime - t) / bd);
-      bi += skip;
-      t += skip * bd;
-    }
-    for (let guard = 0; t < ctx.currentTime + LOOKAHEAD_S && guard < 1024; guard++) {
-      if (L.loopOn && L.loop && bi >= (L.loop.b + 1) * 4) bi = L.loop.a * 4;
-      if (bi >= L.total) break;
-      onBeatAt(bi, t);
+    for (let guard = 0; bi < L.total && t < ctx.currentTime - 0.05 && guard < 4096; guard++) {
+      t += beatsSpan(bi, bi + 1);
       bi += 1;
-      t += bd;
+      if (loop && bi >= (loop.b + 1) * 4) bi = loop.a * 4;
+    }
+    for (let guard = 0; guard < 1024; guard++) {
+      if (loop && bi >= (loop.b + 1) * 4) bi = loop.a * 4;
+      if (bi >= L.total || t >= ctx.currentTime + LOOKAHEAD_S) break;
+      const span = beatsSpan(bi, bi + 1);
+      onBeatAt(bi, t, span);
+      t += span;
+      bi += 1;
     }
     schedRef.current = { nextBeat: bi, nextT: t };
     ensureAudio();
   };
 
-  // Re-anchor the scheduler after seeks, play start and count-in end.
-  const resyncScheduler = () => {
+  // Re-anchor the scheduler (seeks, play start, drift corrections). `at` is
+  // the context time of the current position: play start passes the
+  // transport's exact start time so the first beats are queued on the audio
+  // clock instead of depending on a timer firing. Voices already queued from
+  // the old anchor are dropped first.
+  const resyncScheduler = (at?: number) => {
     const ctx = engine.ctx;
     if (!ctx) return;
+    engine.cancelScheduled();
     const p = posRef.current;
     const bi = Math.min(Math.ceil(p - 1e-6), live.current.total);
-    schedRef.current = { nextBeat: bi, nextT: ctx.currentTime + Math.max(0, bi - p) * beatSeconds() };
+    schedRef.current = { nextBeat: bi, nextT: (at ?? ctx.currentTime) + Math.max(0, beatsSpan(p, bi)) };
   };
 
   /* ---- decoded audio playback (Signalsmith Stretch) ----
@@ -694,18 +767,42 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const a = A[i], c = A[Math.min(i + 1, A.length - 1)];
     return a + (c - a) * f;
   };
+  // Inverse of secAtBeat: the (fractional) beat a song position falls on. The
+  // playhead is read through this, so it follows the beats the detector found
+  // in the audio rather than a constant tempo.
+  const beatAtSec = (s: number): number => {
+    const A = live.current.beatTimes as number[] | null;
+    if (!A || A.length < 2) return (s * live.current.bpm) / 60;
+    if (s <= A[0]) return 0; // lead-in before the first detected beat
+    if (s >= A[A.length - 1]) return A.length - 1;
+    let lo = 0, hi = A.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (A[mid] <= s) lo = mid; else hi = mid;
+    }
+    return lo + (s - A[lo]) / Math.max(1e-6, A[hi] - A[lo]);
+  };
 
   /** (Re)schedule every loaded stretch voice from the current transport state.
-      Returns true if a schedule was actually issued. */
-  function syncStretch(opts?: { immediate?: boolean }): boolean {
+      Returns true if a schedule was actually issued. `at` pins the start to a
+      context time (play start with a count-in); otherwise it starts now. */
+  function syncStretch(opts?: { immediate?: boolean; at?: number }): boolean {
     const ctx = engine.ctx;
     const L = live.current;
-    if (!ctx || !playingRef.current || countRef.current.active || !L.realAudio) return false;
+    // `at` is only passed at play start, before the count-in flag is raised.
+    if (!ctx || !playingRef.current || (countRef.current.active && !opts?.at) || !L.realAudio) return false;
     if (stretch.status !== "ready" || !stretch.hasAudio()) return false;
     const rate = L.speed / 100;
     const loop = L.loopOn && L.loop ? L.loop : null;
+    const now = ctx.currentTime;
     const lead = opts?.immediate ? 0 : Math.min(0.05, stretch.latencySec || 0);
-    let input = secAtBeat(posRef.current);
+    const output = opts?.at ?? now + lead;
+    // The node starts sounding at `output`, so feed it the song position the
+    // beat clock has reached by then. Anchoring to the last frame's position
+    // made real audio run a lead + a frame behind the click for the whole song.
+    let input = opts?.at !== undefined
+      ? secAtBeat(posRef.current)
+      : tone.getPositionSec() + Math.max(0, output - now) * rate;
     let ls = 0, le = 0;
     if (loop) {
       ls = secAtBeat(loop.a * 4);
@@ -716,14 +813,14 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     }
     void stretch.scheduleAll({
       active: true,
-      output: ctx.currentTime + lead,
+      output,
       input,
       rate,
       semitones: L.semis,
       loopStart: ls,
       loopEnd: le,
     });
-    stretchAnchor.current = { input, output: ctx.currentTime + lead, rate, loopStart: ls, loopEnd: le };
+    stretchAnchor.current = { input, output, rate, loopStart: ls, loopEnd: le };
     return true;
   }
 
@@ -751,7 +848,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
    */
   function checkStretchDrift(now: number) {
     const a = stretchAnchor.current;
-    if (!a) return;
+    // Nothing to compare until the scheduled audio is actually running.
+    if (!a || now < a.output + 0.05) return;
     const reported = stretch.primaryInputTime();
     if (reported <= 0) return;
     const expected = a.input + (now - a.output) * a.rate;
@@ -763,7 +861,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (Math.abs(drift) > 0.08) {
       a.pending = (a.pending ?? 0) + 1;
       if (a.pending >= 2) {
-        posRef.current += (drift * live.current.bpm) / 60;
+        posRef.current = beatAtSec(secAtBeat(posRef.current) + drift);
         resyncScheduler();
         a.cal = diff;
         a.pending = 0;
@@ -875,7 +973,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     let frames = 0;
     const frame = () => {
       const L = live.current;
-      const bd = 60 / (L.bpm * (L.speed / 100));
       raf = requestAnimationFrame(frame);
       pumpScheduler();
       // Watchdog: keep stretch nodes glued to Tone.Transport
@@ -886,12 +983,21 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
 
       const c = countRef.current;
       if (c.active) {
-        // Count-in is handled by Tone.Transport callbacks now
-        return;
+        const nowT = engine.ctx!.currentTime;
+        if (nowT < c.t0 + 4 * c.spb) {
+          // Count-in numbers follow the audio clock so they turn with the clicks.
+          const n = Math.min(4, Math.floor((nowT - c.t0) / c.spb) + 1);
+          if (n !== c.shown) { c.shown = n; flushSync(() => setCountIn(n)); }
+          return;
+        }
+        // The song's first beat is on the clock now: leave the count-in here,
+        // on the audio clock, not when a timer happens to fire.
+        c.active = false;
+        flushSync(() => setCountIn(0));
       }
 
-      // Get position from Tone.Transport (in beats)
-      let p = tone.getPositionBeats();
+      // Song position from Tone.Transport, mapped onto the detected beats.
+      let p = beatAtSec(tone.getPositionSec());
 
       if (L.loopOn && L.loop) {
         const start = L.loop.a * 4, end = (L.loop.b + 1) * 4, len = end - start;
@@ -917,7 +1023,8 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       const sb = Math.floor(p);
       if (sb !== shownBeat.current) {
         shownBeat.current = sb;
-        setPos(p);
+        // Render in this frame: a deferred render would land a frame after the beat.
+        flushSync(() => setPos(p));
       }
     };
     raf = requestAnimationFrame(frame);
@@ -925,17 +1032,30 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, tone]);
 
+  // Move the running transport to a beat. During a count-in the pending start
+  // is moved (a plain seek would be overwritten when the transport kicks in);
+  // otherwise the transport is seeked in place. The beat schedule and the real
+  // audio are re-anchored on the audio clock either way.
+  const moveTransport = (b: number) => {
+    const c = countRef.current;
+    const at = c.active ? c.t0 + 4 * c.spb : undefined;
+    if (at !== undefined) void tone.start(secAtBeat(b), at); else tone.seek(secAtBeat(b));
+    resyncScheduler(at);
+    // The re-anchor dropped queued voices: put back the count-in clicks still to come.
+    if (at !== undefined) {
+      const now = engine.ctx!.currentTime;
+      for (let i = 0; i < 4; i++) if (c.t0 + i * c.spb > now) engine.click(i === 0, c.t0 + i * c.spb);
+    }
+    syncStretch({ immediate: at === undefined, at });
+  };
+
   const seek = useCallback((bar: number) => {
     posRef.current = bar * 4;
     anchor.current = bar;
     shownBeat.current = bar * 4;
     paint(bar * 4);
     setPos(bar * 4);
-    if (playingRef.current) {
-      tone.seek(bar * 4);
-      resyncScheduler();
-      syncStretch({ immediate: true });
-    }
+    if (playingRef.current) moveTransport(bar * 4);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, tone]);
 
@@ -948,11 +1068,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     shownBeat.current = b;
     paint(b);
     setPos(b);
-    if (playingRef.current) {
-      tone.seek(b);
-      resyncScheduler();
-      syncStretch({ immediate: true });
-    }
+    if (playingRef.current) moveTransport(b);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, tone]);
 
@@ -978,11 +1094,15 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     engine.init();
     live.current.syncGains?.();
     if (playingRef.current) {
+      const inCount = countRef.current.active;
       countRef.current.active = false;
       countTimers.current.forEach(window.clearTimeout);
       setCountIn(0);
+      engine.cancelScheduled();
       stopRealAudio();
-      tone.pause();
+      // A transport still waiting on its count-in start must be dropped, or
+      // it would start by itself later on.
+      if (inCount) tone.cancelStart(); else tone.pause();
       setPlaying(false);
       return;
     }
@@ -1004,23 +1124,42 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     });
     const spb = 60 / (L.bpm * (L.speed / 100));
     const delay = L.countOn ? 4 * spb : 0;
-    await tone.start(posRef.current, delay); // position is already in beats
+    // One audio-clock base for the whole start: the transport, the count-in
+    // clicks, the first queued beats and the real audio all hang off
+    // `startAt`, so the handover into bar 1 cannot drift with timer lateness.
+    // A context created or resumed just now reads ~0 until the output device
+    // is really running; pad it so the first beat is not rushed by that.
+    const nowT = ctx.currentTime;
+    const startAt = nowT + Math.max(0, 0.06 - nowT) + delay;
+    await tone.start(secAtBeat(posRef.current), startAt); // transport runs in song seconds
+    playingRef.current = true;
     countRef.current.active = delay > 0;
+    countRef.current.t0 = startAt - delay;
+    countRef.current.spb = spb;
+    countRef.current.shown = 0;
     countTimers.current.forEach(window.clearTimeout);
     countTimers.current = [];
+    // Queues bar 1 exactly on `startAt`; the pump keeps feeding beats from there.
+    resyncScheduler(startAt);
+    // Real audio joins on the song's first beat, scheduled ahead so the
+    // stretch node can pre-roll and come in clean.
+    if (delay > 0) audioPlanRef.current.anchored = syncStretch({ at: startAt });
     if (delay > 0) {
-      for (let i = 0; i < 4; i++) {
-        engine.click(i === 0, ctx.currentTime + i * spb);
-        countTimers.current.push(window.setTimeout(() => setCountIn(i + 1), i * spb * 1000));
-      }
-      countTimers.current.push(window.setTimeout(() => {
-        countRef.current.active = false;
+      for (let i = 0; i < 4; i++) engine.click(i === 0, startAt - delay + i * spb);
+      // Fallback for when frames are not delivered (hidden tab): hand over to
+      // the song once the audio clock — not the timer — reaches the first beat.
+      const endCountIn = () => {
+        const c = countRef.current;
+        if (!c.active) return;
+        if (engine.ctx && engine.ctx.currentTime < c.t0 + 4 * c.spb) {
+          countTimers.current.push(window.setTimeout(endCountIn, 20));
+          return;
+        }
+        c.active = false;
         setCountIn(0);
-        resyncScheduler();
-      }, delay * 1000));
+      };
+      countTimers.current.push(window.setTimeout(endCountIn, delay * 1000));
     }
-    playingRef.current = true;
-    resyncScheduler();
     setPlaying(true);
   }, [engine, tone]);
 
@@ -1226,20 +1365,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     rowRefs.current[curRow]?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }, [curRow, perRow, playing, follow]);
 
-  // pulse on every beat; the first beat of a bar (and of the count-in) hits harder
-  const beatKey = countIn ? -countIn : Math.floor(pos);
-  useEffect(() => {
-    if (!playing || prefersReducedMotion()) return;
-    const down = countIn ? countIn === 1 : beatKey % 4 === 0;
-    const pulse = (selector: string, scale: number) =>
-      document.querySelector(selector)?.animate([{ scale: String(scale) }, { scale: "1" }], { duration: 220, easing: "ease-out" });
-    pulse(".wb .play-btn", down ? 1.16 : 1.08);
-    pulse(".wb .now-chord", down ? 1.14 : 1.06);
-    if (countIn) return;
-    pulse(".wb .bar-card.cur", down ? 1.035 : 1.015);
-    pulse(".wb .bar-card.cur .cell.hot .chord", down ? 1.12 : 1.06);
-  }, [beatKey, playing]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // palette selection stays visible
   const filtered = commands.filter((c) => `${c.label} ${c.id} ${c.group}`.toLowerCase().includes(query.toLowerCase()));
   const selIdx = Math.min(sel, Math.max(0, filtered.length - 1));
@@ -1266,10 +1391,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     : null;
   // Sections and lyrics only exist for the bundled demo chart — the real
   // pipeline detects beats, chords, key and stems, not song structure or words.
-  const sections: Section[] = analysis ? [] : SONG.sections;
+  const demoChart = track.demo === true && !analysis;
+  const sections: Section[] = demoChart ? SONG.sections : [];
   const sectionOf = (bi: number) => sections.find((s) => bi >= s.start && bi < s.start + s.len) ?? sections[0] ?? { name: "Song", start: 0, len: bars.length };
-  const lyricsReady = !analysis;
-  const sectionsReady = !analysis && sections.length > 0;
+  const lyricsReady = demoChart;
+  const sectionsReady = demoChart && sections.length > 0;
 
   const barClick = (bi: number, e: React.MouseEvent) => {
     if (e.shiftKey) {
@@ -1315,7 +1441,10 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const effBpm = Math.round((bpm * speed) / 100);
   const origKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], 0, flats);
   const newKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], semis, flats);
-  const keyInfo = semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
+  // An imported song has no key until its analysis reports one — never show the demo's.
+  const keyInfo = !analysis && !track.demo
+    ? (job && job.state !== "error" ? "Detecting key…" : "Key not detected — run Analysis")
+    : semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
   const stemItems = analysis?.hasStems ? REAL_STEM_ITEMS : STEMS;
   const mixerPct = stemsReady ? 100 : (job?.steps.demucs?.pct ?? 0);
   const jobStep = job && job.state !== "done" && job.state !== "error"
@@ -1332,7 +1461,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     tone.stop();
     void stretch.clearAll();
     setPast([]); setFuture([]);
-    setBars(loadChart(cKey, SONG.bars));
+    setBars(track.demo ? loadChart(cKey, SONG.bars) : blankBars());
     try { localStorage.removeItem(analysisKey); } catch { /* noop */ }
     seekBeat(0);
   };
@@ -1345,42 +1474,6 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     { id: "analysis", label: "Analysis", icon: "pulse" },
     { id: "controls", label: "Controls", icon: "command" },
   ];
-
-  if (!available) {
-    return (
-      <div className="wb unavail-wb">
-        <header className="titlebar">
-          <button type="button" className="tb-back" onClick={onBack}><Icon name="back" size={15} /><span>{backLabel}</span></button>
-          <span className="tb-divider" />
-          <div className="tb-song">
-            <span className="tb-mark"><Icon name="waveform" size={15} /></span>
-            <strong>{title}</strong>
-            <span className="tb-artist">{artist}</span>
-          </div>
-          <div className="tb-pills">
-            <span className="pill-tag"><i className="dot blue" />{track.key}</span>
-            {track.bpm > 0 && <span className="pill-tag">{track.bpm} bpm</span>}
-            <span className="pill-tag">4/4</span>
-          </div>
-        </header>
-        <main className="stage-c unavail-stage">
-          <section className="unavail" aria-label="Chart unavailable">
-            <span className="unavail-icon"><Icon name="music" size={22} /></span>
-            <h2>{title}</h2>
-            <p>This library entry is a placeholder. Only <b>Harbour Lights</b> ships with the bundled chord chart, lyrics and demo synth, so there is no accurate chart to show for this song yet.</p>
-            <p className="unavail-sub">{track.key}{track.bpm > 0 ? ` · ${track.bpm} bpm` : " · tempo pending"} · {track.artist}</p>
-            <button type="button" className="btn btn-primary" onClick={onBack}><Icon name="back" size={14} />Back to {backLabel}</button>
-          </section>
-        </main>
-        <footer className="statusbar">
-          <span className="sb state"><i />No chart</span>
-          <span className="sb">{track.key}</span>
-          <span className="sb grow" />
-          <span className="sb hide-sm">Demo chart unavailable for this track</span>
-        </footer>
-      </div>
-    );
-  }
 
   return (
     <div className={`wb ${leftTab ? "" : "no-left"} ${inspectorOpen ? "" : "no-right"} ${dockOpen ? "" : "no-dock"} ${ui.showStatusBar ? "" : "no-status"} ${editMode ? "edit" : ""}`}

@@ -8,6 +8,30 @@ export class Engine {
   master!: GainNode;
   buses = {} as Record<StemId, GainNode>;
   noise!: AudioBuffer;
+  // Voices queued ahead on the audio clock; dropped when the schedule is re-anchored.
+  private queued = new Set<{ src: AudioScheduledSourceNode; gain: GainNode }>();
+
+  private track(src: AudioScheduledSourceNode, gain: GainNode, until: number) {
+    const v = { src, gain };
+    this.queued.add(v);
+    src.onended = () => this.queued.delete(v);
+    // Safety net in case onended never fires.
+    window.setTimeout(() => this.queued.delete(v), (until - (this.ctx?.currentTime ?? 0)) * 1000 + 500);
+  }
+
+  /** Silence every queued voice now (pause, seek, schedule re-anchor). */
+  cancelScheduled() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (const { src, gain } of this.queued) {
+      try {
+        gain.gain.cancelScheduledValues(ctx.currentTime);
+        gain.gain.setValueAtTime(0, ctx.currentTime);
+        src.stop();
+      } catch { /* already stopped */ }
+    }
+    this.queued.clear();
+  }
 
   init() {
     if (this.ctx) {
@@ -46,6 +70,7 @@ export class Engine {
     o.connect(g).connect(dest);
     o.start(t);
     o.stop(t + dur + 0.05);
+    this.track(o, g, t + dur + 0.05);
   }
 
   click(accent: boolean, at?: number) {
@@ -60,6 +85,7 @@ export class Engine {
     o.connect(g).connect(this.master);
     o.start(t);
     o.stop(t + 0.06);
+    this.track(o, g, t + 0.06);
   }
 
   drum(kind: "kick" | "snare" | "hat", at?: number) {
@@ -76,6 +102,7 @@ export class Engine {
       o.connect(g).connect(dest);
       o.start(t);
       o.stop(t + 0.22);
+      this.track(o, g, t + 0.22);
       return;
     }
     const s = ctx.createBufferSource();
@@ -90,6 +117,7 @@ export class Engine {
     s.connect(f).connect(g).connect(dest);
     s.start(t);
     s.stop(t + len + 0.02);
+    this.track(s, g, t + len + 0.02);
   }
 
   piano(midi: number) {

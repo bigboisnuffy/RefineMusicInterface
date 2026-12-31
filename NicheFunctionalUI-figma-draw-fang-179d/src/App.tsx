@@ -7,10 +7,9 @@ import { prefersReducedMotion, SETTINGS_EVENT } from "./settings";
 type Screen = "home" | "library" | "settings";
 type Origin = "home" | "library";
 
+// Only the bundled demo ships with the app; everything else is a real import.
 const SEED: Track[] = [
   { id: 1, title: "Harbour Lights", artist: "Demo track", key: "G major", bpm: 96, progress: 100, source: "file", practised: "yesterday", demo: true },
-  { id: 2, title: "Slow Fade Parade", artist: "Imported", key: "D minor", bpm: 72, progress: 64, source: "file", practised: "never" },
-  { id: 3, title: "Kitchen Table Blues", artist: "Imported", key: "E major", bpm: 88, progress: 20, source: "link", practised: "never" },
 ];
 
 // Memoised so background library analysis never re-renders the open workbench.
@@ -34,46 +33,32 @@ export default function App() {
     };
   }, []);
 
-  // Simulated background analysis, one song at a time to respect the 8 GB limit.
-  // The timer only exists while something is actually unfinished.
-  const analysingTracks = tracks.some((t) => t.progress < 100);
-  useEffect(() => {
-    if (!analysingTracks) return;
-    const t = window.setInterval(() => {
-      setTracks((ts) => {
-        const i = ts.findIndex((x) => x.progress < 100);
-        if (i < 0) return ts;
-        const next = Math.min(100, ts[i].progress + 1.8);
-        const finished = next >= 100;
-        return ts.map((x, j) => (j !== i ? x : {
-          ...x,
-          progress: next,
-          // Placeholder imports finish with a usable key/tempo instead of staying at "Detecting".
-          key: finished && x.key === "Detecting" ? "C major" : x.key,
-          bpm: finished && !x.bpm ? 100 : x.bpm,
-        }));
-      });
-    }, 400);
-    return () => window.clearInterval(t);
-  }, [analysingTracks]);
-
   const onBack = useCallback(() => setOpen(null), []);
 
-  const add = (title: string, source: string) => {
+  const add = (title: string, source: string, file?: File) => {
     const name = title.trim() || "Untitled";
-    setTracks((ts) => [...ts, {
+    const t: Track = {
       id: Date.now(),
       title: name.replace(/\b\w/g, (c) => c.toUpperCase()),
       artist: "Imported",
+      // File imports stay "Detecting" until the real analysis reports back.
       key: "Detecting",
       bpm: 0,
       progress: 0,
       source,
       practised: "never",
-    }]);
+      file,
+    };
+    setTracks((ts) => [...ts, t]);
     setAdding(false);
-    setScreen("library");
+    // A real file goes straight to its project, where the analysis starts.
+    if (file) setOpen({ t, from: "library" }); else setScreen("library");
   };
+
+  // Real analysis results from the open project, mirrored onto its library row.
+  const onAnalysed = useCallback((id: number, { key, bpm }: { key: string; bpm: number }) => {
+    setTracks((ts) => ts.map((t) => (t.id === id ? { ...t, key, bpm, progress: 100 } : t)));
+  }, []);
 
   const navOptions = [
     { value: "home" as const, label: <><Icon name="home" size={14} /><span>Home</span></> },
@@ -84,7 +69,8 @@ export default function App() {
   return (
     <div className={`stage ${reduced ? "reduce-motion" : ""}`}>
       {open ? (
-        <ProjectView track={open.t} start={open.start} onBack={onBack} backLabel={open.from === "home" ? "Home" : "Library"} />
+        <ProjectView track={open.t} start={open.start} onBack={onBack} backLabel={open.from === "home" ? "Home" : "Library"}
+          onAnalysed={(info) => onAnalysed(open.t.id, info)} />
       ) : (
         <div className="shell">
           <header className="app-nav">
