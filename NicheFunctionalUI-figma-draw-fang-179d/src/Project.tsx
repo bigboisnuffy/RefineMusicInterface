@@ -212,7 +212,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       ...DEFAULT_LAYOUT, ...saved,
       // Small windows always start collapsed, even if a wider session left panels open.
       leftTab: narrow ? null : (saved.leftTab ?? null),
-      inspectorOpen: tightWin ? false : (saved.inspectorOpen ?? true),
+      inspectorOpen: false,
       controlsOpen: tightWin ? false : (saved.controlsOpen ?? true),
     };
   });
@@ -335,6 +335,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   const posRef = useRef(startBar * 4);
 
   const countRef = useRef({ n: 0, acc: 0, active: false });
+  const countTimers = useRef<number[]>([]);
   const playingRef = useRef(false);
   playingRef.current = playing;
   const anchor = useRef(startBar);
@@ -879,7 +880,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       pumpScheduler();
       // Watchdog: keep stretch nodes glued to Tone.Transport
       if (L.realAudio && ++frames % 30 === 0) {
-        const now = Tone.Transport.seconds;
+        const now = engine.ctx?.currentTime ?? 0;
         checkStretchDrift(now);
       }
 
@@ -978,13 +979,17 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     live.current.syncGains?.();
     if (playingRef.current) {
       countRef.current.active = false;
+      countTimers.current.forEach(window.clearTimeout);
       setCountIn(0);
       stopRealAudio();
-      tone.stop();
+      tone.pause();
       setPlaying(false);
       return;
     }
     const L = live.current;
+    const ctx = engine.ctx!;
+    if (ctx.state === "suspended") await ctx.resume();
+    tone.init(ctx, engine); // previously only ran when analysed audio was loaded
     // Configure Tone.js transport
     tone.setBpm(L.bpm);
     tone.setSpeed(L.speed);
@@ -1023,7 +1028,25 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
         setPos(0);
       }
     });
-    await tone.start(posRef.current / 4);
+    const spb = 60 / (L.bpm * (L.speed / 100));
+    const delay = L.countOn ? 4 * spb : 0;
+    await tone.start(posRef.current, delay); // position is already in beats
+    countRef.current.active = delay > 0;
+    countTimers.current.forEach(window.clearTimeout);
+    countTimers.current = [];
+    if (delay > 0) {
+      for (let i = 0; i < 4; i++) {
+        engine.click(i === 0, ctx.currentTime + i * spb);
+        countTimers.current.push(window.setTimeout(() => setCountIn(i + 1), i * spb * 1000));
+      }
+      countTimers.current.push(window.setTimeout(() => {
+        countRef.current.active = false;
+        setCountIn(0);
+        resyncScheduler();
+      }, delay * 1000));
+    }
+    playingRef.current = true;
+    resyncScheduler();
     setPlaying(true);
   }, [engine, tone]);
 
@@ -1818,6 +1841,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       {/* ---------- chord chart dialog ---------- */}
       {sheetOpen && (
         <ChordChart title={title} entries={chordEntries} capo={capo} instrument={instrument}
+          activeShape={capo > 0 ? transposeChord(curName, -capo, flats) : curName}
           nashvilleMode={ui.nashvilleMode} nashvilleFromRelativeMajor={ui.nashvilleFromRelativeMajor}
           numberSystem={ui.numberSystem}
           songKeyPc={songKeyPc} keyMode={keyMode}

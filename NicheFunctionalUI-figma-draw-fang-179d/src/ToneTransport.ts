@@ -123,19 +123,19 @@ export class ToneTransport {
   setBpm(bpm: number) {
     const next = Math.max(1, bpm);
     if (next === this.bpm) return;
-    const running = Tone.Transport.state === "started";
+    const running = Tone.getTransport().state === "started";
     const beat = running ? this.getPositionBeats() : 0;
     this.bpm = next;
-    if (running) Tone.Transport.seconds = beat * this.secondsPerBeat();
+    if (running) Tone.getTransport().seconds = beat * this.secondsPerBeat();
   }
 
   setSpeed(pct: number) {
     const next = Math.max(1, pct);
     if (next === this.speed) return;
-    const running = Tone.Transport.state === "started";
+    const running = Tone.getTransport().state === "started";
     const beat = running ? this.getPositionBeats() : 0;
     this.speed = next;
-    if (running) Tone.Transport.seconds = beat * this.secondsPerBeat();
+    if (running) Tone.getTransport().seconds = beat * this.secondsPerBeat();
   }
   setMetronome(on: boolean) { this.metronomeEnabled = on; }
   setCountIn(on: boolean) { this.countInEnabled = on; }
@@ -146,24 +146,20 @@ export class ToneTransport {
     this.loopEndBeat = endBeat;
   }
 
-  /** Start transport from a given beat position. */
-  async start(fromBeat = 0) {
+  /** Start transport from a beat position, optionally after a count-in delay. */
+  async start(fromBeat = 0, delaySeconds = 0) {
     if (!this.ctx) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
-    // Position the transport at the requested beat, then start it now. Passing
-    // a beat-derived time to start() would schedule it in the future instead.
-    Tone.Transport.stop();
-    Tone.Transport.seconds = fromBeat * this.secondsPerBeat();
-    Tone.Transport.start();
-    this.scheduleMetronome();
-    this.scheduleCountIn();
+    const transport = Tone.getTransport();
+    transport.stop();
+    transport.start(delaySeconds > 0 ? `+${delaySeconds}` : undefined, fromBeat * this.secondsPerBeat());
     this.scheduleSynthBacking();
     this.status = "started";
   }
 
   /** Stop transport. */
   stop() {
-    Tone.Transport.stop();
+    Tone.getTransport().stop();
     this.status = "stopped";
     this.countInActive = false;
     this.countInCount = 0;
@@ -172,7 +168,7 @@ export class ToneTransport {
 
   /** Pause transport. */
   pause() {
-    Tone.Transport.pause();
+    Tone.getTransport().pause();
     this.status = "stopped";
   }
 
@@ -180,7 +176,7 @@ export class ToneTransport {
   seek(beat: number) {
     // getPositionBeats() scales transport seconds by tempo and speed, so store
     // the real-time equivalent of the requested beat.
-    Tone.Transport.seconds = beat * this.secondsPerBeat();
+    Tone.getTransport().seconds = beat * this.secondsPerBeat();
     this.lastBeat = -1;
   }
 
@@ -214,7 +210,7 @@ export class ToneTransport {
     if (!this.countInEnabled || !this.beatTimes) return;
     this.countInActive = true;
     this.countInCount = 0;
-    const startTime = Tone.Transport.seconds;
+    const startTime = Tone.getTransport().seconds;
     const bps = this.bpm / 60;
     for (let i = 0; i < 4; i++) {
       this.countInPart.at(startTime - (4 - i) / bps, { count: i });
@@ -264,7 +260,7 @@ export class ToneTransport {
 
   /** Get current transport position in beats. */
   getPositionBeats(): number {
-    return Tone.Transport.seconds * this.bpm / 60 * (this.speed / 100);
+    return Tone.getTransport().seconds * this.bpm / 60 * (this.speed / 100);
   }
 
   /** Check if currently in count-in. */
@@ -285,7 +281,7 @@ export class ToneTransport {
     this.guitar?.dispose();
     this.synthParts.forEach(p => p.dispose());
     this.synthParts.clear();
-    Tone.Transport.stop();
+    Tone.getTransport().stop();
     this.ctx = null;
     this.status = "idle";
   }

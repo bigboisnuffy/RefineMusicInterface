@@ -53,7 +53,7 @@ export const DEFAULT_LAYOUT: LayoutPref = {
   inspW: 196,
   controlsOpen: true,
   leftTab: null,
-  inspectorOpen: true,
+  inspectorOpen: false,
   dockOpen: false,
   dockTab: "keys",
   centreTab: "chords",
