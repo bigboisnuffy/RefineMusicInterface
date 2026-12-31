@@ -13,10 +13,14 @@ export const REAL_STEPS: { id: RealStepId; label: string; tool: string; optional
   { id: "notes", label: "Notes", tool: "Basic Pitch", optional: true, hint: "Transcribe the performed notes — verifies the detected chords and feeds the piano roll." },
 ];
 
-export type StepInfo = { state: "queued" | "running" | "done" | "failed"; pct?: number; seconds?: number; peakRamGb?: number; error?: string };
+/** `unavailable` = the server lacks the step's package (basic-pitch, Demucs);
+    `cancelled` = the job was stopped while this step was pending. */
+export type StepState = "queued" | "running" | "done" | "failed" | "cancelled" | "unavailable";
+export type StepInfo = { state: StepState; pct?: number; seconds?: number; peakRamGb?: number; error?: string };
+export type JobState = "queued" | "running" | "done" | "error" | "cancelled";
 export type JobView = {
   id: string;
-  state: "queued" | "running" | "done" | "error";
+  state: JobState;
   steps: Partial<Record<RealStepId, StepInfo>>;
   error?: string | null;
   log: string[];

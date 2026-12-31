@@ -102,18 +102,21 @@
 .imp-step-dot { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3); color: var(--text-3); }
 .imp-step.running .imp-step-dot { background: var(--blue-soft); color: var(--blue-hi); }
 .imp-step.done .imp-step-dot { background: var(--green-soft); color: var(--green); }
-.imp-step.failed .imp-step-dot { background: var(--surface-3); color: var(--text-3); }
+.imp-step.failed .imp-step-dot, .imp-step.unavailable .imp-step-dot, .imp-step.cancelled .imp-step-dot { background: var(--surface-3); color: var(--text-3); }
 .imp-step-dot .eq { font-size: 10px; }
 .imp-step-name { display: flex; flex-direction: column; gap: 1px; font-size: 13px; font-weight: 600; min-width: 0; }
 .imp-step-name em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text-3); }
-.imp-step.failed .imp-step-name, .imp-step.failed .imp-step-val { color: var(--text-3); }
+.imp-step.failed .imp-step-name, .imp-step.failed .imp-step-val,
+.imp-step.unavailable .imp-step-name, .imp-step.unavailable .imp-step-val,
+.imp-step.cancelled .imp-step-name, .imp-step.cancelled .imp-step-val { color: var(--text-3); }
 .imp-step-val { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .imp-step.running .imp-step-val { color: var(--blue-hi); }
 .imp-step.done .imp-step-val { color: var(--green); }
 .imp-step-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: transparent; }
 .imp-step-bar i { display: block; height: 100%; width: 100%; background: var(--blue-hi); transform-origin: left center; transition: transform 0.4s var(--ease); }
 .imp-step.done .imp-step-bar i { background: var(--green); }
-.imp-step.queued .imp-step-bar i, .imp-step.failed .imp-step-bar i { background: var(--surface-4); }
+.imp-step.queued .imp-step-bar i, .imp-step.failed .imp-step-bar i,
+.imp-step.unavailable .imp-step-bar i, .imp-step.cancelled .imp-step-bar i { background: var(--surface-4); }
 
 .imp-meta { display: flex; justify-content: space-between; width: 100%; margin: 0; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .imp-log { width: 100%; margin: 0; padding: 10px 12px; border-radius: var(--r-sm); background: var(--canvas-2); border: 1px solid var(--hairline); font-family: var(--mono); font-size: 10.5px; line-height: 1.55; color: var(--text-3); white-space: pre-wrap; word-break: break-word; text-align: left; max-height: 92px; overflow: hidden; }

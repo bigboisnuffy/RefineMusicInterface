@@ -7,7 +7,7 @@ import { prettyCombo } from "./controls";
 import { Icon } from "./ui";
 import { StemMixer } from "./Dock";
 import { STEMS, type LeftTab, type NamedLoop, type StemState } from "./workbench";
-import { REAL_STEPS, type RealStepId, type SongAnalysis } from "./analysis";
+import { REAL_STEPS, type RealStepId, type SongAnalysis, type StepState } from "./analysis";
 import { importBusy, importPct, type ImportState, type ServerInfo } from "./importer";
 import { Equalizer } from "./Screens";
 
@@ -277,19 +277,21 @@ function AnalysisTab({ p }: { p: Props }) {
           {REAL_STEPS.map((s) => {
             const info = stepInfo(s.id);
             const done = isDone(s.id);
-            const state = (info?.state ?? (done ? "done" : "")) as string;
+            // "" while the step has never been requested in this session.
+            const state: StepState | "" = info?.state ?? (done ? "done" : "");
             const on = ticked(s.id);
             const can = available(s.id);
             return (
-              <label key={s.id} className={`ana-step ${state === "done" ? "ok" : state === "failed" ? "fail" : state === "running" ? "run" : ""} ${can ? "" : "off"}`}
-                title={state === "running" ? undefined : can ? s.hint : `${s.tool} is not installed on this machine`}>
+              <label key={s.id} className={`ana-step ${state === "done" ? "ok" : state === "failed" || state === "unavailable" ? "fail" : state === "running" ? "run" : ""} ${can ? "" : "off"}`}
+                title={state === "running" ? undefined : state === "unavailable" ? info?.error : can ? s.hint : `${s.tool} is not installed on this machine`}>
                 <input type="checkbox" checked={on && can} disabled={busy || !can || (!!p.analysis && done)} onChange={() => toggle(s.id)} />
                 <span className="ana-step-name">{s.label}<em>{s.tool}{s.optional ? " · optional" : ""}{can ? "" : " · not installed"}</em></span>
                 <span className="ana-step-state">
                   {state === "done" ? info?.seconds !== undefined ? `${Math.round(info.seconds)}s` : "Done"
-                    : state === "failed" ? "Skipped"
-                      : state === "running" ? <><Equalizer bars={3} /> {Math.floor(info?.pct ?? 0)}%</>
-                        : state === "cancelled" ? "Cancelled" : can ? "" : "—"}
+                    : state === "failed" ? "Failed"
+                      : state === "unavailable" ? "Not installed"
+                        : state === "running" ? <><Equalizer bars={3} /> {Math.floor(info?.pct ?? 0)}%</>
+                          : state === "cancelled" ? "Cancelled" : can ? "" : "—"}
                 </span>
                 {state === "running" && <span className="ana-step-bar" aria-hidden="true"><i style={{ transform: `scaleX(${Math.max(0.03, (info?.pct ?? 0) / 100)})` }} /></span>}
               </label>

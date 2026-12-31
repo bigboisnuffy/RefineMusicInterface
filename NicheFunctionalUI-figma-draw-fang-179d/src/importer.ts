@@ -91,7 +91,9 @@ function watchServer() {
 /* ---- persistence helpers ---- */
 
 function overallPct(steps: JobView["steps"]): number {
-  const all = Object.values(steps);
+  // Steps that will never run (not installed, failed, cancelled) sit outside
+  // the total, or the bar would stall short of 100%.
+  const all = Object.values(steps).filter((s) => s && s.state !== "unavailable" && s.state !== "failed" && s.state !== "cancelled");
   if (!all.length) return 0;
   const done = all.filter((s) => s?.state === "done").length;
   const running = all.find((s) => s?.state === "running");
@@ -197,11 +199,9 @@ async function run(trackId: number, wanted: RealStepId[], reuseJob: boolean) {
       misses = 0;
       set(trackId, { steps: j.steps, log: j.log, jobId: j.id });
       await updateTrack(trackId, { progress: overallPct(j.steps) });
-      // The server's cancel endpoint reports a state the client type does not know.
-      const state = j.state as JobView["state"] | "cancelled";
-      if (state === "done") { await finish(trackId, j); return; }
-      if (state === "error") { await fail(trackId, j.error || "The analysis server reported an error — see the log for details."); return; }
-      if (state === "cancelled") {
+      if (j.state === "done") { await finish(trackId, j); return; }
+      if (j.state === "error") { await fail(trackId, j.error || "The analysis server reported an error — see the log for details."); return; }
+      if (j.state === "cancelled") {
         cancelRequested.delete(trackId);
         await updateTrack(trackId, { state: "error", error: "Cancelled" });
         set(trackId, { phase: "cancelled", finishedAt: Date.now() });

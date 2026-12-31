@@ -33,21 +33,22 @@ const elapsedText = (ms: number) => {
 function StepRow({ id, info }: { id: RealStepId; info: NonNullable<ImportState["steps"][RealStepId]> }) {
   const step = REAL_STEPS.find((s) => s.id === id)!;
   const pct = info.state === "done" ? 100 : info.pct ?? 0;
-  // Cancelled steps come back from the server with a state the shared type does not list.
-  const state = info.state as typeof info.state | "cancelled";
+  const state = info.state;
+  const settled = state === "done" || state === "failed" || state === "cancelled" || state === "unavailable";
   return (
-    <li className={`imp-step ${state}`} data-step={id}>
+    <li className={`imp-step ${state}`} data-step={id} title={state === "unavailable" ? info.error : undefined}>
       <span className="imp-step-dot" aria-hidden="true">
         {state === "running" ? <Equalizer bars={3} /> : state === "done" ? <Icon name="check" size={12} /> : state === "failed" ? <Icon name="x" size={12} /> : null}
       </span>
       <span className="imp-step-name">{step.label}<em>{step.tool}{step.optional ? " · optional" : ""}</em></span>
       <span className="imp-step-val">
         {state === "done" ? info.seconds !== undefined ? `${Math.round(info.seconds)}s` : "Done"
-          : state === "failed" ? "Skipped"
+          : state === "failed" ? "Failed"
             : state === "running" ? `${Math.floor(pct)}%`
-              : state === "cancelled" ? "Cancelled" : "Queued"}
+              : state === "cancelled" ? "Cancelled"
+                : state === "unavailable" ? "Not installed" : "Queued"}
       </span>
-      <span className="imp-step-bar" aria-hidden="true"><i style={{ transform: `scaleX(${state === "queued" ? 0 : Math.max(0.03, pct / 100)})` }} /></span>
+      <span className="imp-step-bar" aria-hidden="true"><i style={{ transform: `scaleX(${settled ? (state === "done" ? 1 : 0) : Math.max(0.03, pct / 100)})` }} /></span>
     </li>
   );
 }
