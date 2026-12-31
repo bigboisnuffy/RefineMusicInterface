@@ -6,7 +6,7 @@ Usage:
 Runs, strictly one model at a time on CPU:
     1. Demucs (htdemucs)  -> 4 stems as WAV          -> stems/*.wav
     2. Beat This!         -> beats/downbeats/tempo   -> beats.json
-    3. BTC                -> chord segments           -> chords.json
+    3. lv-chordia         -> chord segments           -> chords.json
     4. Key estimate       -> key/mode/confidence      -> key.json
     merged into analysis.json
 
@@ -110,10 +110,10 @@ def main() -> int:
     elif stems_done:
         results["stems"] = {s: f"stems/{s}.wav" for s in STEM_NAMES}
 
-    # 2-4. Beat This!, BTC chords, key estimate — each in a fresh process.
+    # 2-4. Beat This!, lv-chordia chords, key estimate — each in a fresh process.
     stage_jobs = [
         ("beats", "beats.json", "beat-this (Beat This!)"),
-        ("chords", "chords.json", "BTC chord recognition"),
+        ("chords", "chords.json", "lv-chordia chord recognition"),
         ("key", "key.json", "key estimate (Krumhansl-Schmuckler)"),
     ]
     for stage, fname, label in stage_jobs:

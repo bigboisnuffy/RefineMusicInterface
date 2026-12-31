@@ -20,7 +20,7 @@ Each song is analysed once and the results are saved. The minimum computer has 8
 | Split stems | Demucs |
 | Transcribe notes | Basic Pitch |
 | Find beats and bars | Beat This! |
-| Detect chords | BTC |
+| Detect chords | lv-chordia |
 | Estimate key | Chroma key profiles, checked against chords |
 | Label sections | All-In-One |
 | Transcribe lyrics | Whisper small |

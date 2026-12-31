@@ -205,7 +205,7 @@ export function Settings() {
     ["Demucs", "Stem separation", "waveform"],
     ["Basic Pitch", "Note transcription", "piano"],
     ["Beat This!", "Beats and bars", "pulse"],
-    ["BTC", "Chord detection", "music"],
+    ["lv-chordia", "Chord detection", "music"],
     ["All-In-One", "Section labels", "target"],
     ["Whisper small", "Lyrics", "command"],
   ];

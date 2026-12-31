@@ -4,6 +4,7 @@ steps — important on an 8 GB machine."""
 import argparse
 import json
 import sys
+from pathlib import Path
 
 
 def stage_beats(audio: str, out: str) -> None:
@@ -21,18 +22,49 @@ def stage_beats(audio: str, out: str) -> None:
         json.dump({"beats": beats, "downbeats": downbeats, "tempo_bpm": tempo}, f)
 
 
-def stage_chords(audio: str, out: str) -> None:
-    """BTC chord recognition (Hugging Face packaging of the ISMIR'19 model)."""
-    import torch  # noqa: F401  (fail early with a clear message if missing)
-    from transformers import AutoModel  # noqa: E402
+# JAMS quality -> the Harte-style quality the app's chart understands
+# (harteToApp in src/analysis.ts). Everything the "submission" dictionary can
+# emit is already known to the app except these; anything unknown still
+# degrades to the plain root there rather than an invalid chord.
+_JAMS_TO_HARTE = {
+    "maj": "",        # major -> bare root, the style BTC emitted before
+    "hdim7": "m7b5",  # half-diminished
+    "sus4(b7)": "7sus4",
+}
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = AutoModel.from_pretrained("puar-playground/btc-chord", trust_remote_code=True, device=device)
-    segments = model.predict(audio)
+
+def _jams_to_harte(label: str) -> str:
+    """lv-chordia JAMS label ("C:maj", "A:min7", "C:hdim7", "N") -> the
+    root[:quality][/bass] style the previous BTC stage emitted."""
+    if label in ("", "N", "n", "X", "no chord"):
+        return "N"
+    main, slash, bass = label.partition("/")
+    root, sep, quality = main.partition(":")
+    quality = _JAMS_TO_HARTE.get(quality, quality)
+    out = root + (sep + quality if quality else "")
+    return out + slash + bass if slash else out
+
+
+def stage_chords(audio: str, out: str) -> None:
+    """lv-chordia chord recognition (ISMIR'19 large-vocabulary model, MIT licence)."""
+    import torch
+
+    # lv-chordia's bundled checkpoints use the pre-1.6 torch serialization
+    # format, which torch>=2.6 refuses under the now-default weights_only=True.
+    # The files ship inside the pinned package, so loading them is no less
+    # trusted than importing the package itself.
+    _orig_load = torch.load
+    torch.load = lambda *args, **kwargs: _orig_load(*args, **{**kwargs, "weights_only": False})
+
+    from lv_chordia.chord_recognition import chord_recognition  # noqa: E402
+
+    # lv-chordia resolves relative paths against its package directory.
+    results = chord_recognition(audio_path=str(Path(audio).resolve()), chord_dict_name="submission", device="cpu")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(
-            [{"start": round(float(s["start"]), 3), "end": round(float(s["end"]), 3), "chord": s["chord"]}
-             for s in segments],
+            [{"start": round(float(r["start_time"]), 3), "end": round(float(r["end_time"]), 3),
+              "chord": _jams_to_harte(r["chord"])}
+             for r in results],
             f,
         )
 

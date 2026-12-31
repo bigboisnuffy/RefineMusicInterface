@@ -35,7 +35,7 @@ STEP_IDS = ["demucs", "beats", "chords", "key"]
 LABEL_TO_STEP = {
     "demucs": "demucs",
     "beat-this (beat this!)": "beats",
-    "btc chord recognition": "chords",
+    "lv-chordia chord recognition": "chords",
     "key estimate (krumhansl-schmuckler)": "key",
 }
 PCT_RE = re.compile(r"(\d+)%\|")

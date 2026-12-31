@@ -8,7 +8,7 @@ export type RealStepId = "demucs" | "beats" | "chords" | "key";
 export const REAL_STEPS: { id: RealStepId; label: string; tool: string; optional?: boolean }[] = [
   { id: "demucs", label: "Split stems", tool: "Demucs", optional: true },
   { id: "beats", label: "Beats & tempo", tool: "Beat This!" },
-  { id: "chords", label: "Chords", tool: "BTC" },
+  { id: "chords", label: "Chords", tool: "lv-chordia" },
   { id: "key", label: "Key", tool: "Chroma profiles" },
 ];
 
@@ -75,7 +75,7 @@ const QUAL_MAP: Record<string, string> = {
   "": "", maj: "", M: "", major: "",
   min: "m", m: "m", minor: "m", "-": "m",
   "5": "5", dim: "dim", "°": "dim", aug: "aug", "+": "aug",
-  sus2: "sus2", sus4: "sus4", sus: "sus4",
+  sus2: "sus2", sus4: "sus4", sus: "sus4", "7sus4": "7sus4",
   "6": "6", maj6: "6", M6: "6", min6: "m6", m6: "m6",
   "7": "7", dom7: "7", maj7: "maj7", M7: "maj7", min7: "m7", m7: "m7", "-7": "m7",
   dim7: "dim7", m7b5: "m7b5", min7b5: "m7b5", "ø": "m7b5", "ø7": "m7b5",

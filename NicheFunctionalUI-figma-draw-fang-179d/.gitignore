@@ -37,3 +37,9 @@ analysis/jobs/
 *.ogg
 *.m4a
 
+
+# lv-chordia comparison artifacts (BTC reference outputs + variant songs);
+# the two scripts that reproduce them are tracked
+analysis/compare/*
+!analysis/compare/compare.py
+!analysis/compare/gen_variants.py

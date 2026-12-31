@@ -10,8 +10,15 @@ soundfile
 librosa
 demucs          # pulls torch + torchaudio
 beat-this       # Beat This! beat tracker (ISMIR 2024)
-transformers    # needed to load the BTC chord model from Hugging Face
-huggingface_hub
+lv-chordia @ git+https://github.com/openmirlab/lv-chordia.git@91f77c5f829cf5839b7a28af84728153eebd7a53
+                # large-vocabulary chord recognition (ISMIR 2019), MIT licence;
+                # weights ship inside the package. Pinned to the maintained
+                # commit — PyPI 1.1.0 is stale and cannot load its own
+                # checkpoints under torch>=2.6.
+audioop-lts; python_version >= '3.13'
+                # lv-chordia's pydub dependency needs the stdlib audioop module,
+                # which was removed in Python 3.13.
+huggingface_hub # demucs fetches its model from the Hugging Face hub
 fastapi
 uvicorn[standard]
 python-multipart
