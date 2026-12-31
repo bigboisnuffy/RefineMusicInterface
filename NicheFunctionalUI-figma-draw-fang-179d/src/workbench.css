@@ -605,7 +605,7 @@ textarea:focus-visible,
 @media (min-width: 1241px) {
   /* On short windows keep the inline controls usable; the chart gives up
      space (its edge rows scale and fade) instead of the controls vanishing. */
-  .wb .centre-body { min-height: min(var(--chart-min, 264px), max(128px, calc(100dvh - 460px))); }
+  .wb .centre-body { min-height: min(var(--chart-min, 340px), max(160px, calc(100dvh - 400px))); }
 }
 
 /* ---------- chord chart ---------- */
@@ -675,10 +675,34 @@ textarea:focus-visible,
 }
 .chord b { font-weight: 650; }
 .chord span { font-weight: 500; color: var(--text-2); }
-.cell.hot .chord { color: var(--blue-hi); text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); animation: chord-pop 0.32s var(--ease-spring) both; }
+.cell.hot .chord { color: var(--blue-hi); text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); animation: chord-pop 0.5s var(--ease-spring) both, chord-glow 1.1s var(--ease-out) both; }
 .cell.hot .chord b { color: var(--blue-hi); }
 .cell.hot .chord span { color: color-mix(in srgb, var(--blue-hi) 72%, white); }
-@keyframes chord-pop { from { transform: translate3d(0, 6px, 0) scale(0.86); opacity: 0.2; } to { transform: none; opacity: 1; } }
+/* Overshooting pop: the new chord rises, springs past its rest size, then
+   settles — reads as a "hit" rather than a fade-in. */
+@keyframes chord-pop {
+  0% { transform: translate3d(0, 12px, 0) scale(0.78); opacity: 0; }
+  55% { transform: translate3d(0, -3px, 0) scale(1.07); opacity: 1; }
+  78% { transform: translate3d(0, 1px, 0) scale(0.985); }
+  100% { transform: none; opacity: 1; }
+}
+/* The glow behind the active chord flares with the pop, then eases back to
+   the steady halo it holds while playing. */
+@keyframes chord-glow {
+  0% { text-shadow: 0 0 34px color-mix(in srgb, var(--blue) 95%, transparent), 0 0 8px color-mix(in srgb, var(--blue-hi) 80%, transparent); }
+  45% { text-shadow: 0 0 14px color-mix(in srgb, var(--blue) 45%, transparent); }
+  100% { text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); }
+}
+/* Thin underline that sweeps in beneath the active chord for the first beat,
+   echoing the bar-head playhead. */
+.cell.hot::after {
+  content: ""; position: absolute; left: 0; bottom: 2px; height: 2px; width: 100%;
+  border-radius: 99px; transform-origin: left;
+  background: linear-gradient(90deg, var(--blue-hi), color-mix(in srgb, var(--blue) 30%, transparent));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--blue) 70%, transparent);
+  animation: chord-underline 0.6s var(--ease-out) both;
+}
+@keyframes chord-underline { from { transform: scaleX(0); opacity: 0.9; } 60% { transform: scaleX(1); opacity: 0.85; } to { transform: scaleX(1); opacity: 0; } }
 /* A brief light sweep across the block every time its chord starts, so a
    chord change (bar to bar or mid-bar) is impossible to miss. */
 .bar-chord-flash {
@@ -994,7 +1018,7 @@ textarea:focus-visible,
   }
   /* Controls live inside the timeline dock and shrink/scroll there; when they
      are open the chart gives up enough height to keep the dock usable. */
-  .stage-c.controls-open .centre-body { min-height: min(var(--chart-min, 264px), clamp(132px, 24dvh, 260px)); }
+  .stage-c.controls-open .centre-body { min-height: min(var(--chart-min, 300px), clamp(150px, 30dvh, 320px)); }
   .tb-pills { display: none; }
   .palette-trigger { margin-left: auto; }
   .hide-md { display: none !important; }
@@ -1056,7 +1080,7 @@ textarea:focus-visible,
 .ct-split.on, .ct-chart.on { background: var(--blue-soft); border-color: rgba(10, 132, 255, 0.42); color: #8ac5ff; }
 /* The chart always keeps a readable slice of the stage; the transport, controls,
    timeline and dock above/below it shrink and scroll first. */
-.centre-body { flex: 1 1 0; min-height: min(var(--chart-min, 264px), 48dvh); display: flex; }
+.centre-body { flex: 1 1 0; min-height: min(var(--chart-min, 340px), 62dvh); display: flex; }
 .pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .pane-divider { flex: none; width: 1px; background: var(--hairline); }
 .pane .chart { flex: 1; }
@@ -1336,3 +1360,23 @@ textarea:focus-visible,
   .pc-card .tempo-top b { font-size: 19px; }
 }
 
+
+/* ---------- compact transport/timeline, larger chart ---------- */
+.wb .transport-wrap { padding-top: 6px; padding-bottom: 4px; }
+.wb .play-btn { width: 34px; height: 34px; }
+.wb .now-cd, .wb .now-cd .cd, .wb .now-cd .pkb { width: 42px; }
+.wb .timeline-dock { --timeline-h: 108px; margin-bottom: 4px; }
+.wb .sb-scroll { height: 80px; }
+.wb .player-controls { max-height: 168px; overflow-y: auto; }
+.wb .pc-grid { gap: 5px; }
+.wb .pc-card { padding: 5px 8px 6px; gap: 3px; }
+.wb .pc-card-body { gap: 3px; }
+.wb .pc-card .row-between { min-height: 18px; }
+.wb .pc-card .hint { display: none; }
+.wb .centre-body { min-height: min(var(--chart-min, 400px), 68dvh); }
+.wb .bar-card .chord { font-size: calc(clamp(18px, 19cqw, 40px) * var(--chord-scale, 1)); }
+.wb .bar-card.multi .chord { font-size: calc(clamp(17px, 10cqw, 34px) * var(--chord-scale, 1)); }
+.wb .bar-card .chord.now-nashville-only { font-size: calc(clamp(16px, 16cqw, 32px) * var(--chord-scale, 1)); }
+.wb .bar-body > .bar-cd .cd, .wb .bar-body > .bar-cd.cd,
+.wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 1.3), 52cqw); }
+.wb .bar-beats i.on { transform: scaleY(1.9); }

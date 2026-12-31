@@ -213,7 +213,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       // Small windows always start collapsed, even if a wider session left panels open.
       leftTab: narrow ? null : (saved.leftTab ?? null),
       inspectorOpen: false,
-      controlsOpen: tightWin ? false : (saved.controlsOpen ?? true),
+      controlsOpen: false,
     };
   });
   const { leftTab, inspectorOpen, controlsOpen, dockOpen, dockTab, centreTab, split, splitTab, sideW, inspW, perRow, railOrder, editMode } = layout;
@@ -380,7 +380,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
   useEffect(() => { if (playingRef.current) { syncStretch(); tone.setSpeed(speed); } else tone.setSpeed(speed); }, [speed]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { tone.setBpm(bpm); }, [bpm, tone]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (playingRef.current) syncStretch(); }, [semis]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (playingRef.current) { syncStretch(); const a = loop?.a ?? 0; const b = loop?.b ?? 0; tone.setLoop(loopOn && !!loop, a * 4, (b + 1) * 4); } }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (playingRef.current) syncStretch(); }, [loop, loopOn]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-init stretch engine when quality setting changes (reloads audio into new nodes)
   useEffect(() => {
@@ -459,7 +459,7 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
       engine.init();
       const ctx = engine.ctx!;
       // Initialize Tone.js transport with shared AudioContext
-      tone.init(ctx, engine);
+      tone.init(ctx);
       const decode = async (url: string) => {
         const r = await fetch(url);
         if (!r.ok) throw new Error(`${r.status}`);
@@ -989,37 +989,11 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     const L = live.current;
     const ctx = engine.ctx!;
     if (ctx.state === "suspended") await ctx.resume();
-    tone.init(ctx, engine); // previously only ran when analysed audio was loaded
-    // Configure Tone.js transport
+    tone.init(ctx);
+    // Configure Tone.js transport clock
     tone.setBpm(L.bpm);
     tone.setSpeed(L.speed);
-    tone.setMetronome(L.metro);
-    tone.setCountIn(L.countOn);
-    tone.setMidiPlayback(L.midiPlayback);
-    if (L.loopOn && L.loop) {
-      tone.setLoop(true, L.loop.a * 4, (L.loop.b + 1) * 4);
-    } else {
-      tone.setLoop(false, 0, 0);
-    }
-    // Set callbacks for count-in clicks and beat callbacks
     tone.setCallbacks({
-      onBeat: (beat, time) => {
-        // Beat callback for stretch engine sync
-        syncStretch({ immediate: false });
-      },
-      onCountIn: (count, time) => {
-        if (count < 4) {
-          engine.click(count === 0, time);
-          setCountIn(count + 1);
-        } else {
-          setCountIn(0);
-          resyncScheduler();
-        }
-      },
-      onLoop: () => {
-        setRepeats(r => r + 1);
-        if (L.ramp.on) setSpeed(s => Math.min(L.ramp.max, s + L.ramp.step));
-      },
       onStop: () => {
         setPlaying(false);
         posRef.current = 0;
@@ -1251,6 +1225,20 @@ export default function Project({ track, backLabel = "Back", onBack, start }: { 
     if (!playing || !follow) return;
     rowRefs.current[curRow]?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }, [curRow, perRow, playing, follow]);
+
+  // pulse on every beat; the first beat of a bar (and of the count-in) hits harder
+  const beatKey = countIn ? -countIn : Math.floor(pos);
+  useEffect(() => {
+    if (!playing || prefersReducedMotion()) return;
+    const down = countIn ? countIn === 1 : beatKey % 4 === 0;
+    const pulse = (selector: string, scale: number) =>
+      document.querySelector(selector)?.animate([{ scale: String(scale) }, { scale: "1" }], { duration: 220, easing: "ease-out" });
+    pulse(".wb .play-btn", down ? 1.16 : 1.08);
+    pulse(".wb .now-chord", down ? 1.14 : 1.06);
+    if (countIn) return;
+    pulse(".wb .bar-card.cur", down ? 1.035 : 1.015);
+    pulse(".wb .bar-card.cur .cell.hot .chord", down ? 1.12 : 1.06);
+  }, [beatKey, playing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // palette selection stays visible
   const filtered = commands.filter((c) => `${c.label} ${c.id} ${c.group}`.toLowerCase().includes(query.toLowerCase()));
