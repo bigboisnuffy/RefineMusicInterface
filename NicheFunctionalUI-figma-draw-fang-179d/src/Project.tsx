@@ -153,41 +153,43 @@ type ChartUnit =
 type ChartRow = { units: ChartUnit[]; cols: number };
 const chartUnitsFromBars = (bars: Bar[]): ChartUnit[] => {
   const units: ChartUnit[] = [];
+  // A bar that is nothing but a continuation of `name` from the previous bar.
+  // The name check matters: a chord that changed mid-bar leaves the next bar
+  // opening on a hold of a *different* chord, and absorbing that would chain
+  // blocks across chord changes until the whole song is one giant card.
+  const pureHold = (b: Bar | undefined, name: string) =>
+    !!b && b.cells.length === 1 && !!b.cells[0].hold && b.cells[0].name === name && Math.abs(b.cells[0].beat) < 1e-3;
   let i = 0;
   while (i < bars.length) {
-    const startBar = i;
     const first = bars[i];
-    const cells: Bar["cells"] = [];
-    const origins: ChartCellRef[] = [];
-    first.cells.forEach((c, ci) => {
-      if (!c.hold) { cells.push(c); origins.push({ bar: startBar, cell: ci }); }
+    const c0 = first.cells[0];
+    // A chord that starts at the top of this bar and is still held in the
+    // next one: one long block spanning every bar it holds.
+    if (c0 && !c0.hold && first.cells.length === 1 && Math.abs(c0.beat) < 1e-3 && pureHold(bars[i + 1], c0.name)) {
+      let j = i;
+      while (pureHold(bars[j + 1], c0.name)) j++;
+      units.push({ kind: "long", bar: i, span: j - i + 1, endBar: j, cells: [{ beat: 0, name: c0.name }], origins: [{ bar: i, cell: 0 }] });
+      i = j + 1;
+      continue;
+    }
+    // Bars that all continue a chord which started mid-bar earlier merge too,
+    // showing that chord across the full bars it holds. The bar where the
+    // chord actually changed stays a normal multi-chord card. A lone held bar
+    // is not worth a block of its own — it renders as a plain card.
+    if (c0 && pureHold(first, c0.name)) {
+      let j = i;
+      while (pureHold(bars[j + 1], first.cells[0].name)) j++;
+      if (j > i) {
+        units.push({ kind: "long", bar: i, span: j - i + 1, endBar: j, cells: [{ beat: 0, name: first.cells[0].name }], origins: [{ bar: i, cell: 0 }] });
+        i = j + 1;
+        continue;
+      }
+    }
+    units.push({
+      kind: "bar", bar: i, span: 1, endBar: i,
+      cells: first.cells, origins: first.cells.map((_, ci) => ({ bar: i, cell: ci })),
     });
-    // A bar that begins with a hold continues the previous chord; only reachable
-    // for the very first bar (nothing precedes it), keep its cell visible.
-    if (!cells.length) first.cells.forEach((c, ci) => { cells.push(c); origins.push({ bar: startBar, cell: ci }); });
-    let endBar = startBar;
-    // Absorb following bars that open on a hold of the chord crossing the
-    // barline: the held chord and everything after it join one spanning block.
-    while (endBar + 1 < bars.length) {
-      const next = bars[endBar + 1];
-      if (!next.cells.length || !next.cells[0].hold) break;
-      endBar++;
-      next.cells.forEach((c, ci) => {
-        if (ci === 0) return; // continuation of the chord already shown
-        cells.push(c);
-        origins.push({ bar: endBar, cell: ci });
-      });
-    }
-    const span = endBar - startBar + 1;
-    if (span > 1) {
-      units.push({ kind: "long", bar: startBar, span, endBar, cells, origins });
-    } else {
-      units.push({
-        kind: "bar", bar: startBar, span: 1, endBar: startBar,
-        cells: first.cells, origins: first.cells.map((_, ci) => ({ bar: startBar, cell: ci })),
-      });
-    }
-    i = endBar + 1;
+    i++;
   }
   return units;
 };
@@ -509,12 +511,24 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const importBusy = pending;
 
   // ---- live mirrors for imperative / long-lived handlers
-  // The chart unit under the playhead — the playhead head spans just that card
-  // (a long merged block can cover several bars, so its width is the block's).
+  // The block under the playhead, and the chart unit (card) covering the
+  // current bar — the playhead head spans just that card (a long merged block
+  // can cover several bars, so its width is the block's). A long unit whose
+  // chord started mid-bar sits after the block's start bar, so the unit is
+  // found by the bar, not by the block's origin.
   const curBlock = blocks.find((b) => b.start <= pos + 1e-6 && pos < b.end - 1e-6) ?? blocks[0];
-  const curUnit = curBlock ? chartUnits.find((u) => u.bar <= curBlock.bar && curBlock.bar <= u.endBar) : undefined;
+  const curBarIdx = clamp(Math.floor(pos / bpb), 0, Math.max(0, bars.length - 1));
+  const curUnit = chartUnits.find((u) => u.bar <= curBarIdx && curBarIdx <= u.endBar);
   const headStart = curUnit ? curUnit.bar * bpb : 0;
   const headEnd = curUnit ? (curUnit.endBar + 1) * bpb : bpb;
+  // The block a chart cell belongs to. Hold cells continue the block that
+  // started in an earlier bar, so fall back to the block containing the cell.
+  const cellBlockOf = useCallback(
+    (org: ChartCellRef, name: string) =>
+      blocks.find((b) => b.bar === org.bar && b.cell === org.cell)
+      ?? blocks.find((b) => b.startBar <= org.bar && org.bar <= b.endBar && b.name === name),
+    [blocks],
+  );
   const live = useRef({} as any);
   live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, bpb, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null, importBusy, synthetic: !analysis, headStart, headEnd };
   const posRef = useRef(startBar * bpb);
@@ -814,15 +828,20 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     const base = transposeChord(v, -semis, false);
     const oldName = bars[editing.bar]?.cells[editing.cell]?.name;
     if (oldName !== undefined && base !== oldName) {
-      // A long (held) chord is one block: renaming it renames its continuation
-      // cells too, so the block stays merged instead of splitting at the edit.
-      const blk = blocks.find((b) => b.bar === editing.bar && b.cell === editing.cell);
+      // A long (held) chord is one block: renaming it renames the block's start
+      // cell and every continuation cell, so the block stays merged instead of
+      // splitting at the edit. A hold cell continues a block that started in an
+      // earlier bar (mid-bar chord change), so fall back to the containing block.
+      const blk = blocks.find((b) => b.bar === editing.bar && b.cell === editing.cell)
+        ?? blocks.find((b) => b.startBar <= editing.bar && editing.bar <= b.endBar && b.name === oldName);
+      const startBar = blk ? blk.bar : editing.bar;
+      const startCell = blk ? blk.cell : editing.cell;
       const endBar = blk ? blk.endBar : editing.bar;
       commit(bars.map((b, i) => {
-        if (i === editing.bar) {
-          return { ...b, cells: b.cells.map((c, j) => (j === editing.cell ? { ...c, name: base } : c)) };
+        if (i === startBar) {
+          return { ...b, cells: b.cells.map((c, j) => (j === startCell ? { ...c, name: base } : c)) };
         }
-        if (i > editing.bar && i <= endBar) {
+        if (i > startBar && i <= endBar) {
           return { ...b, cells: b.cells.map((c) => (c.hold && c.name === oldName ? { ...c, name: base } : c)) };
         }
         return b;
@@ -1993,7 +2012,10 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                         const org = u.origins[ci] ?? { bar: bi, cell: ci };
                         const isEd = editing?.bar === org.bar && editing.cell === org.cell;
                         const name = disp(c.name);
-                        const hot = isCur && !!curBlock && curBlock.bar === org.bar && curBlock.cell === org.cell;
+                        // Hot when the block this cell belongs to (hold cells continue
+                        // a block that started in an earlier bar) is the one sounding.
+                        const cellBlk = cellBlockOf(org, c.name);
+                        const hot = isCur && !!curBlock && cellBlk === curBlock;
                         return (
                           <div key={ci} className={`cell ${hot ? "hot" : ""}`}
                             onDoubleClick={(e) => { e.stopPropagation(); startEdit(org.bar, org.cell); }}>
