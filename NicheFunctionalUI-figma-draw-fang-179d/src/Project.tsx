@@ -28,8 +28,9 @@ import {
   type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
-  chordMatch, REAL_STEPS, secAtBeatGrid,
-  type NoteEvent, type RealStepId, type SongAnalysis,
+  barsToEvents, beatAtSecGrid, bpmAtBeat, chordMatch, keyAtBeat, keyLabel, REAL_STEPS, secAtBeatGrid,
+  timeSignatureLabel,
+  type NoteEvent, type RealStepId, type SongAnalysis, type TimeSignature,
 } from "./analysis";
 import { buildChartMidi, downloadBlob } from "./midi";
 import SidePanel from "./SidePanel";
@@ -101,8 +102,114 @@ const loadChart = (key: string, fallback: Bar[]): Bar[] => {
   return ok ? p : fallback;
 };
 // Blank scaffold for imported songs — the real chart arrives from analysis
-// ("N" is the standard no-chord label, so nothing sounds until then).
-const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{ beat: 0, name: "N" }] }));
+// ("N.C." means no chord is sounding yet, so nothing plays until then).
+const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{ beat: 0, name: "N.C." }] }));
+// Chart edits are keyed on the analysis they belong to. The signature includes
+// the meter and the note-verification pass, so an extra pass (Basic Pitch
+// cross-check) refreshes the chart instead of keeping pre-amendment chords.
+const analysisKey = (sa: SongAnalysis) =>
+  `file:${sa.audioName}:${sa.jobId}:${sa.beatsPerBar}:${sa.notes ? "n" : ""}${sa.verification?.amended ?? 0}`;
+const chartKeyFor = (sa: SongAnalysis) => chartKey(analysisKey(sa));
+const DEFAULT_TS: TimeSignature = { numerator: 4, denominator: 4, beatsPerBar: 4 };
+
+// One chart block = one chord occurrence on the beat timeline. Continuation
+// bars (cells with `hold`) merge into the block that started earlier, so a
+// chord lasting several bars is one block (one sustained MIDI note, one
+// timeline marker, one verification span).
+type ChartBlock = {
+  key: string;
+  start: number; end: number;
+  name: string;
+  bar: number; cell: number;
+  startBar: number; endBar: number;
+};
+const chartBlocksFromBars = (bars: Bar[], bpb: number): ChartBlock[] => {
+  const out: ChartBlock[] = [];
+  bars.forEach((b, bi) => b.cells.forEach((c, ci) => {
+    const start = bi * bpb + c.beat;
+    const next = b.cells[ci + 1];
+    const end = next ? bi * bpb + next.beat : (bi + 1) * bpb;
+    const prev = out[out.length - 1];
+    if (c.hold && prev && prev.name === c.name && Math.abs(prev.end - start) < 0.002) {
+      prev.end = end;
+      prev.endBar = Math.max(prev.endBar, bi);
+      return;
+    }
+    out.push({
+      key: `${bi}:${ci}:${c.name}`, start, end, name: c.name,
+      bar: bi, cell: ci, startBar: bi, endBar: bi,
+    });
+  }));
+  return out.filter((b) => b.end > b.start + 1e-4);
+};
+
+// Visual units for the chord chart: a chord held across complete bars becomes
+// one long unit spanning that many columns; every other bar stays a normal
+// card (which may hold several chords inside the bar).
+type ChartCellRef = { bar: number; cell: number };
+type ChartUnit =
+  | { kind: "bar"; bar: number; span: 1; endBar: number; cells: Bar["cells"]; origins: ChartCellRef[] }
+  | { kind: "long"; bar: number; span: number; endBar: number; cells: Bar["cells"]; origins: ChartCellRef[] };
+type ChartRow = { units: ChartUnit[]; cols: number };
+const chartUnitsFromBars = (bars: Bar[]): ChartUnit[] => {
+  const units: ChartUnit[] = [];
+  let i = 0;
+  while (i < bars.length) {
+    const startBar = i;
+    const first = bars[i];
+    const cells: Bar["cells"] = [];
+    const origins: ChartCellRef[] = [];
+    first.cells.forEach((c, ci) => {
+      if (!c.hold) { cells.push(c); origins.push({ bar: startBar, cell: ci }); }
+    });
+    // A bar that begins with a hold continues the previous chord; only reachable
+    // for the very first bar (nothing precedes it), keep its cell visible.
+    if (!cells.length) first.cells.forEach((c, ci) => { cells.push(c); origins.push({ bar: startBar, cell: ci }); });
+    let endBar = startBar;
+    // Absorb following bars that open on a hold of the chord crossing the
+    // barline: the held chord and everything after it join one spanning block.
+    while (endBar + 1 < bars.length) {
+      const next = bars[endBar + 1];
+      if (!next.cells.length || !next.cells[0].hold) break;
+      endBar++;
+      next.cells.forEach((c, ci) => {
+        if (ci === 0) return; // continuation of the chord already shown
+        cells.push(c);
+        origins.push({ bar: endBar, cell: ci });
+      });
+    }
+    const span = endBar - startBar + 1;
+    if (span > 1) {
+      units.push({ kind: "long", bar: startBar, span, endBar, cells, origins });
+    } else {
+      units.push({
+        kind: "bar", bar: startBar, span: 1, endBar: startBar,
+        cells: first.cells, origins: first.cells.map((_, ci) => ({ bar: startBar, cell: ci })),
+      });
+    }
+    i = endBar + 1;
+  }
+  return units;
+};
+const chartRowsFromUnits = (units: ChartUnit[], perRow: number): ChartRow[] => {
+  const rows: ChartRow[] = [];
+  let cur: ChartUnit[] = [];
+  let span = 0;
+  const flush = () => {
+    if (!cur.length) return;
+    rows.push({ units: cur, cols: Math.max(perRow, span) });
+    cur = [];
+    span = 0;
+  };
+  for (const u of units) {
+    if (cur.length && span + u.span > perRow) flush();
+    cur.push(u);
+    span += u.span;
+    if (u.span > perRow) flush();
+  }
+  flush();
+  return rows;
+};
 // Downsample an AudioBuffer to `n` peak amplitudes laid out on the beat grid
 // (columns are sampled at beat positions so the waveform lines up with bars,
 // not just with the raw audio duration).
@@ -182,10 +289,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const [bars, setBars] = useState<Bar[]>(() => {
     // An analysed song reopens on the chart the analysis produced (with any edits).
     const sa = track.analysis;
-    if (sa?.bars?.length) return loadChart(chartKey(`file:${sa.audioName}:${sa.jobId}`), sa.bars);
+    if (sa?.bars?.length) return loadChart(chartKeyFor(sa), sa.bars);
     return loadChart(cKey, track.demo ? SONG.bars : blankBars());
   });
-  const total = bars.length * 4;
+  const bpb = track.analysis?.beatsPerBar ?? 4;
+  const total = bars.length * bpb;
   const [past, setPast] = useState<Bar[][]>([]);
   const [future, setFuture] = useState<Bar[][]>([]);
   const [editing, setEditing] = useState<{ bar: number; cell: number } | null>(null);
@@ -194,7 +302,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
 
   // ---- transport
   const [playing, setPlaying] = useState(false);
-  const [pos, setPos] = useState(startBar * 4);
+  const [pos, setPos] = useState(startBar * bpb);
   const [countIn, setCountIn] = useState(0);
   // Where the player was left last time (speed, transpose, loop…) is restored
   // unless the song was opened with an explicit start (e.g. "Resume loop").
@@ -309,12 +417,17 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const [midiStatus, setMidiStatus] = useState("No MIDI keyboard connected · use the keys on screen");
 
   // ---- derived
-  const events = useMemo(() => {
-    const list: { start: number; end: number; name: string; bar: number; cell: number }[] = [];
-    bars.forEach((b, bi) => b.cells.forEach((c, ci) => list.push({ start: bi * 4 + c.beat, end: 0, name: c.name, bar: bi, cell: ci })));
-    list.forEach((e, i) => (e.end = i + 1 < list.length ? list[i + 1].start : total));
-    return list;
-  }, [bars, total]);
+  // Merged chord blocks (one per chord occurrence, sustained across bars).
+  const blocks = useMemo(() => chartBlocksFromBars(bars, bpb), [bars, bpb]);
+  const events = useMemo(
+    () => blocks.map((b) => ({ start: b.start, end: b.end, name: b.name, bar: b.bar, cell: b.cell })),
+    [blocks],
+  );
+  // Chart layout: units grouped into rows, with multi-bar chords as single long blocks.
+  const narrowChart = useMediaQuery("(max-width: 640px)");
+  const chartPerRow = narrowChart ? Math.min(2, perRow) : perRow;
+  const chartUnits = useMemo(() => chartUnitsFromBars(bars), [bars]);
+  const chartRows = useMemo(() => chartRowsFromUnits(chartUnits, chartPerRow), [chartUnits, chartPerRow]);
 
   const songKeyPc = analysis?.key ? Math.max(0, pcOf(analysis.key.key)) : SONG.keyPc;
   const keyPc = (songKeyPc + semis + 120) % 12;
@@ -327,17 +440,20 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     [simple, semis, flats],
   );
   // Every chord in the chart, once per unique shape (capo-relative when a capo is set).
+  // Counted per chord block, so a chord held over four bars counts once and
+  // lists every bar it covers.
   const chordEntries = useMemo<ChordEntry[]>(() => {
     const map = new Map<string, ChordEntry>();
-    bars.forEach((b, bi) => b.cells.forEach((c) => {
-      const sounding = transposeChord(simple ? simplifyChord(c.name) : c.name, semis, flats);
+    for (const blk of blocks) {
+      const sounding = transposeChord(simple ? simplifyChord(blk.name) : blk.name, semis, flats);
       const shape = capo > 0 ? transposeChord(sounding, -capo, flats) : sounding;
       const hit = map.get(shape);
-      if (hit) { hit.count++; hit.bars.push(bi); }
-      else map.set(shape, { shape, sounding, count: 1, bars: [bi] });
-    }));
+      if (hit) { hit.count++; for (let bi = blk.startBar; bi <= blk.endBar; bi++) if (!hit.bars.includes(bi)) hit.bars.push(bi); }
+      else map.set(shape, { shape, sounding, count: 1, bars: Array.from({ length: blk.endBar - blk.startBar + 1 }, (_, i) => blk.startBar + i) });
+    }
+    for (const v of map.values()) v.bars.sort((a, b) => a - b);
     return [...map.values()].sort((a, b) => b.count - a.count || a.shape.localeCompare(b.shape));
-  }, [bars, semis, capo, simple, flats]);
+  }, [blocks, semis, capo, simple, flats]);
   // Synth stems are always available on the demo song; real stems need Demucs.
   const stemsReady = analysis ? analysis.hasStems : true;
   const stemsPct = stemsReady ? 100 : 0;
@@ -352,9 +468,10 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     return out;
   }, [events, disp]);
 
-  // Basic Pitch chord verification: for every chord in the chart, what fraction
-  // of its pitch classes were actually heard while it played? Averaged over
-  // every occurrence, keyed by the displayed (sounding) chord name.
+  // Note verification: for every chord block in the chart, what fraction of its
+  // pitch classes were actually heard while it played? Averaged over every
+  // occurrence, keyed by the displayed (sounding) chord name. Long chords are
+  // scored across their whole sustained span.
   const verifyScores = useMemo(() => {
     const out: Record<string, number> = {};
     const notes: NoteEvent[] | null | undefined = analysis?.notes;
@@ -362,26 +479,21 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     if (!notes?.length || !grid?.length) return out;
     const bpmF = analysis?.bpm ?? SONG.bpm;
     const acc = new Map<string, { sum: number; n: number }>();
-    bars.forEach((b, bi) =>
-      b.cells.forEach((c, ci) => {
-        const next = b.cells[ci + 1];
-        const s0 = bi * 4 + c.beat;
-        const s1 = next ? bi * 4 + next.beat : (bi + 1) * 4;
-        // Score the *detected* chord against the *detected* notes (neither is
-        // transposed), but key the result by the displayed name so the chart
-        // lookup matches.
-        const score = chordMatch(notes, c.name, secAtBeatGrid(s0, grid, bpmF), secAtBeatGrid(s1, grid, bpmF));
-        if (score === null) return;
-        const name = disp(c.name);
-        const a = acc.get(name) ?? { sum: 0, n: 0 };
-        a.sum += score;
-        a.n += 1;
-        acc.set(name, a);
-      }),
-    );
+    for (const blk of blocks) {
+      // Score the *detected* chord against the *detected* notes (neither is
+      // transposed), but key the result by the displayed name so the chart
+      // lookup matches.
+      const score = chordMatch(notes, blk.name, secAtBeatGrid(blk.start, grid, bpmF), secAtBeatGrid(blk.end, grid, bpmF));
+      if (score === null) continue;
+      const name = disp(blk.name);
+      const a = acc.get(name) ?? { sum: 0, n: 0 };
+      a.sum += score;
+      a.n += 1;
+      acc.set(name, a);
+    }
     acc.forEach((a, name) => { out[name] = a.sum / a.n; });
     return out;
-  }, [bars, analysis, disp]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [blocks, analysis, disp]); // eslint-disable-line react-hooks/exhaustive-deps
   const anySolo = Object.values(stems).some((s) => s.solo);
   const gainOf = (id: StemId) => {
     const s = stems[id];
@@ -397,9 +509,15 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const importBusy = pending;
 
   // ---- live mirrors for imperative / long-lived handlers
+  // The chart unit under the playhead — the playhead head spans just that card
+  // (a long merged block can cover several bars, so its width is the block's).
+  const curBlock = blocks.find((b) => b.start <= pos + 1e-6 && pos < b.end - 1e-6) ?? blocks[0];
+  const curUnit = curBlock ? chartUnits.find((u) => u.bar <= curBlock.bar && curBlock.bar <= u.endBar) : undefined;
+  const headStart = curUnit ? curUnit.bar * bpb : 0;
+  const headEnd = curUnit ? (curUnit.endBar + 1) * bpb : bpb;
   const live = useRef({} as any);
-  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null, importBusy, synthetic: !analysis };
-  const posRef = useRef(startBar * 4);
+  live.current = { events, speed, loop, loopOn, ramp, metro, countOn, semis, simple, flats, disp, syncGains, midiPlayback, bpm, bpb, total, realAudio: audioState === "ready", beatTimes: analysis?.beats ?? null, importBusy, synthetic: !analysis, headStart, headEnd };
+  const posRef = useRef(startBar * bpb);
 
   const countRef = useRef({ n: 0, acc: 0, active: false, t0: 0, spb: 0.5, shown: 0 });
   const countTimers = useRef<number[]>([]);
@@ -408,7 +526,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const anchor = useRef(startBar);
   const rowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const chartRef = useRef<HTMLDivElement | null>(null);
-  const shownBeat = useRef(startBar * 4);
+  const shownBeat = useRef(startBar * bpb);
   const headRef = useRef<HTMLDivElement | null>(null);
   const timeRef = useRef<HTMLElement | null>(null);
   const paletteListRef = useRef<HTMLUListElement | null>(null);
@@ -426,7 +544,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   // Per-frame visuals are written straight to the DOM (transform only) so React never re-renders at 60fps.
   const paint = (p: number) => {
     if (timeRef.current) timeRef.current.textContent = fmt((p * 60) / live.current.bpm);
-    if (headRef.current) headRef.current.style.transform = `translate3d(${(p % 4) * 25}cqw,0,0)`;
+    const L = live.current;
+    const hs = Number.isFinite(L.headStart) ? L.headStart : 0;
+    const he = Number.isFinite(L.headEnd) && L.headEnd > hs ? L.headEnd : L.bpb;
+    const frac = clamp((p - hs) / (he - hs), 0, 1);
+    if (headRef.current) headRef.current.style.transform = `translate3d(${(frac * 100).toFixed(2)}cqw,0,0)`;
   };
 
   // ---- UI customization (theme, accent, layout tokens)
@@ -529,7 +651,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         setPast([]); setFuture([]);
         // Edits from last time this analysis was open survive a re-open. A new
         // analysis run is a new job, so it starts from fresh results.
-        const ck = chartKey(`file:${sa.audioName}:${sa.jobId}`);
+        const saBpb = Math.max(1, Math.round(sa.beatsPerBar ?? 4));
+        const ck = chartKeyFor(sa);
         const detected = sa.bars?.length ? loadChart(ck, sa.bars) : blankBars();
         setBars(detected);
         writeJSON(ck, detected);
@@ -537,11 +660,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         // otherwise a reopened song goes back to where it was left, never right
         // at the very end. Placed directly rather than through seekBeat, whose
         // clamp still sees the previous bar count on this render.
-        const restore = start ? startBar * 4 : firstApplyRef.current ? (track.practice?.pos ?? 0) : 0;
+        const restore = start ? startBar * saBpb : firstApplyRef.current ? (track.practice?.pos ?? 0) : 0;
         firstApplyRef.current = false;
-        const beat = clamp(restore, 0, Math.max(0, detected.length * 4 - 8));
+        const beat = clamp(restore, 0, Math.max(0, detected.length * saBpb - saBpb * 2));
         posRef.current = beat;
-        anchor.current = Math.floor(beat / 4);
+        anchor.current = Math.floor(beat / saBpb);
         shownBeat.current = beat;
         paint(beat);
         setPos(beat);
@@ -569,7 +692,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         if (dead) return;
         engine.setMixBuffer(mix);
         void db.tracks.update(trackId, { duration: Math.round(mix.duration) }).catch(() => { /* storage unavailable */ });
-        const gridBeats = (sa.bars?.length ?? bars.length) * 4;
+        const gridBeats = (sa.bars?.length ?? bars.length) * Math.max(1, Math.round(sa.beatsPerBar ?? 4));
         setWave(peaksFromBuffer(mix, 480, sa.beats, sa.bpm ?? SONG.bpm, gridBeats));
         engine.stemBufs = {};
         for (const [id, url] of Object.entries(sa.stemUrls)) {
@@ -655,7 +778,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
 
   // ---- editing
   // Analysed songs keep their own chart; the demo song uses the title key.
-  const saveKey = analysis ? chartKey(`file:${analysis.audioName}:${analysis.jobId}`) : cKey;
+  const saveKey = analysis ? chartKeyFor(analysis) : cKey;
   const commit = (next: Bar[]) => {
     setPast((p) => [...p.slice(-49), bars]);
     setFuture([]);
@@ -689,16 +812,29 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     const v = editVal.trim();
     if (!isValidChord(v)) return setEditErr(true);
     const base = transposeChord(v, -semis, false);
-    if (base !== bars[editing.bar].cells[editing.cell].name) {
-      commit(bars.map((b, i) =>
-        i !== editing.bar ? b : { ...b, cells: b.cells.map((c, j) => (j === editing.cell ? { ...c, name: base } : c)) },
-      ));
+    const oldName = bars[editing.bar]?.cells[editing.cell]?.name;
+    if (oldName !== undefined && base !== oldName) {
+      // A long (held) chord is one block: renaming it renames its continuation
+      // cells too, so the block stays merged instead of splitting at the edit.
+      const blk = blocks.find((b) => b.bar === editing.bar && b.cell === editing.cell);
+      const endBar = blk ? blk.endBar : editing.bar;
+      commit(bars.map((b, i) => {
+        if (i === editing.bar) {
+          return { ...b, cells: b.cells.map((c, j) => (j === editing.cell ? { ...c, name: base } : c)) };
+        }
+        if (i > editing.bar && i <= endBar) {
+          return { ...b, cells: b.cells.map((c) => (c.hold && c.name === oldName ? { ...c, name: base } : c)) };
+        }
+        return b;
+      }));
     }
     setEditing(null);
   };
   const toggleSplit = (bi: number) => {
+    const unit = chartUnits.find((u) => u.bar === bi);
+    if (!unit || unit.kind === "long") return; // a held long chord cannot be split per-bar
     const b = bars[bi];
-    const cells = b.cells.length === 1 ? [b.cells[0], { beat: 2, name: b.cells[0].name }] : [b.cells[0]];
+    const cells = b.cells.length === 1 ? [b.cells[0], { beat: bpb / 2, name: b.cells[0].name }] : [b.cells[0]];
     commit(bars.map((x, i) => (i === bi ? { ...x, cells } : x)));
   };
 
@@ -709,7 +845,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     const L = live.current;
     // A song still being imported: total silence — no click, no backing.
     if (L.importBusy) return;
-    if (L.metro) engine.click(b % 4 === 0, t);
+    if (L.metro) engine.click(b % L.bpb === 0, t);
     // The synth backing belongs to the demo chart only. On an analysed song
     // the real audio is the backing (even during the moment it reloads after
     // an extra pass), so the synth must never blip in for it.
@@ -720,11 +856,12 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     const name = L.disp(ev.name);
     const pcs = chordTones(name);
     const near = (pc: number, base: number) => base + ((pc - (base % 12) + 12) % 12);
-    if (b % 4 === 0 || b % 4 === 2) engine.drum("kick", t);
-    if (b % 4 === 1 || b % 4 === 3) engine.drum("snare", t);
+    const beatInBar = ((b % L.bpb) + L.bpb) % L.bpb;
+    if (beatInBar % 2 === 0) engine.drum("kick", t);
+    else engine.drum("snare", t);
     engine.drum("hat", t);
     if (b % 2 === 0) engine.tone(engine.buses.bass, near(chordBass(name), 36), bd * 1.8, "sine", 0.7, 0, t);
-    if (b === ev.start || b % 4 === 0)
+    if (b === ev.start || beatInBar === 0)
       pcs.forEach((pc) => engine.tone(engine.buses.keys, near(pc, 55), (ev.end - b) * bd, "triangle", 0.12, 0, t));
     pcs.forEach((pc, i) => engine.tone(engine.buses.guitar, near(pc, 52), bd * 0.8, "sawtooth", 0.035, i * 0.012, t));
   };
@@ -749,10 +886,10 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     for (let guard = 0; bi < L.total && t < ctx.currentTime - 0.05 && guard < 4096; guard++) {
       t += beatsSpan(bi, bi + 1);
       bi += 1;
-      if (loop && bi >= (loop.b + 1) * 4) bi = loop.a * 4;
+      if (loop && bi >= (loop.b + 1) * L.bpb) bi = loop.a * L.bpb;
     }
     for (let guard = 0; guard < 1024; guard++) {
-      if (loop && bi >= (loop.b + 1) * 4) bi = loop.a * 4;
+      if (loop && bi >= (loop.b + 1) * L.bpb) bi = loop.a * L.bpb;
       if (bi >= L.total || t >= ctx.currentTime + LOOKAHEAD_S) break;
       const span = beatsSpan(bi, bi + 1);
       onBeatAt(bi, t, span);
@@ -836,8 +973,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       : tone.getPositionSec() + Math.max(0, output - now) * rate;
     let ls = 0, le = 0;
     if (loop) {
-      ls = secAtBeat(loop.a * 4);
-      le = secAtBeat((loop.b + 1) * 4);
+      ls = secAtBeat(loop.a * L.bpb);
+      le = secAtBeat((loop.b + 1) * L.bpb);
       const len = Math.max(0.01, le - ls);
       // Wrap into the loop region the same way the beat clock does.
       if (input >= le) input = ls + ((input - ls) % len);
@@ -1015,9 +1152,10 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       const c = countRef.current;
       if (c.active) {
         const nowT = engine.ctx!.currentTime;
-        if (nowT < c.t0 + 4 * c.spb) {
+        const countBeats = Math.max(1, Math.round(L.bpb));
+        if (nowT < c.t0 + countBeats * c.spb) {
           // Count-in numbers follow the audio clock so they turn with the clicks.
-          const n = Math.min(4, Math.floor((nowT - c.t0) / c.spb) + 1);
+          const n = Math.min(countBeats, Math.floor((nowT - c.t0) / c.spb) + 1);
           if (n !== c.shown) { c.shown = n; flushSync(() => setCountIn(n)); }
           return;
         }
@@ -1031,7 +1169,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       let p = beatAtSec(tone.getPositionSec());
 
       if (L.loopOn && L.loop) {
-        const start = L.loop.a * 4, end = (L.loop.b + 1) * 4, len = end - start;
+        const start = L.loop.a * L.bpb, end = (L.loop.b + 1) * L.bpb, len = end - start;
         if (p >= end) {
           p = start + ((p - end) % len);
         }
@@ -1069,24 +1207,26 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   // audio are re-anchored on the audio clock either way.
   const moveTransport = (b: number) => {
     const c = countRef.current;
-    const at = c.active ? c.t0 + 4 * c.spb : undefined;
+    const countBeats = Math.max(1, Math.round(live.current.bpb));
+    const at = c.active ? c.t0 + countBeats * c.spb : undefined;
     if (at !== undefined) void tone.start(secAtBeat(b), at); else tone.seek(secAtBeat(b));
     resyncScheduler(at);
     // The re-anchor dropped queued voices: put back the count-in clicks still to come.
     if (at !== undefined) {
       const now = engine.ctx!.currentTime;
-      for (let i = 0; i < 4; i++) if (c.t0 + i * c.spb > now) engine.click(i === 0, c.t0 + i * c.spb);
+      for (let i = 0; i < countBeats; i++) if (c.t0 + i * c.spb > now) engine.click(i === 0, c.t0 + i * c.spb);
     }
     syncStretch({ immediate: at === undefined, at });
   };
 
   const seek = useCallback((bar: number) => {
-    posRef.current = bar * 4;
+    const b = bar * live.current.bpb;
+    posRef.current = b;
     anchor.current = bar;
-    shownBeat.current = bar * 4;
-    paint(bar * 4);
-    setPos(bar * 4);
-    if (playingRef.current) moveTransport(bar * 4);
+    shownBeat.current = b;
+    paint(b);
+    setPos(b);
+    if (playingRef.current) moveTransport(b);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engine, tone]);
 
@@ -1095,7 +1235,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const seekBeat = useCallback((beat: number) => {
     const b = clamp(beat, 0, live.current.total - 0.01);
     posRef.current = b;
-    anchor.current = Math.floor(b / 4);
+    anchor.current = Math.floor(b / live.current.bpb);
     shownBeat.current = b;
     paint(b);
     setPos(b);
@@ -1117,8 +1257,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   // Dragging across the timeline lane creates a loop (bar-snapped).
   const loopCreate = (a: number, b: number) => {
     const lo = Math.min(a, b), hi = Math.max(a, b);
-    if (hi - lo < 1) { seekBeat((lo + 1) * 4); return; }
-    setLoop({ a: lo, b: hi }); setLoopOn(true); seekBeat(lo * 4);
+    if (hi - lo < 1) { seekBeat((lo + 1) * live.current.bpb); return; }
+    setLoop({ a: lo, b: hi }); setLoopOn(true); seekBeat(lo * live.current.bpb);
   };
 
   const togglePlay = useCallback(async () => {
@@ -1154,7 +1294,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       }
     });
     const spb = 60 / (L.bpm * (L.speed / 100));
-    const delay = L.countOn ? 4 * spb : 0;
+    const countBeats = Math.max(1, Math.round(L.bpb));
+    const delay = L.countOn ? countBeats * spb : 0;
     // One audio-clock base for the whole start: the transport, the count-in
     // clicks, the first queued beats and the real audio all hang off
     // `startAt`, so the handover into bar 1 cannot drift with timer lateness.
@@ -1176,13 +1317,13 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     // stretch node can pre-roll and come in clean.
     if (delay > 0) audioPlanRef.current.anchored = syncStretch({ at: startAt });
     if (delay > 0 && !live.current.importBusy) {
-      for (let i = 0; i < 4; i++) engine.click(i === 0, startAt - delay + i * spb);
+      for (let i = 0; i < countBeats; i++) engine.click(i === 0, startAt - delay + i * spb);
       // Fallback for when frames are not delivered (hidden tab): hand over to
       // the song once the audio clock — not the timer — reaches the first beat.
       const endCountIn = () => {
         const c = countRef.current;
         if (!c.active) return;
-        if (engine.ctx && engine.ctx.currentTime < c.t0 + 4 * c.spb) {
+        if (engine.ctx && engine.ctx.currentTime < c.t0 + Math.max(1, Math.round(live.current.bpb)) * c.spb) {
           countTimers.current.push(window.setTimeout(endCountIn, 20));
           return;
         }
@@ -1195,7 +1336,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   }, [engine, tone]);
 
   // ---- helpers used by commands
-  const barNow = () => Math.floor(posRef.current / 4);
+  const barNow = () => Math.floor(posRef.current / live.current.bpb);
   const setCountPref = (v: boolean) => {
     setCountOn(v);
     saveSettings({ ...loadSettings(), countIn: v });
@@ -1226,6 +1367,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       bpm,
       bars,
       beatTimes: analysis?.beats ?? null,
+      beatsPerBar: bpb,
+      timeSignature: { numerator: ts.numerator, denominator: ts.denominator },
     });
     downloadBlob(`${title.replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "") || "song"}.mid`, data, "audio/midi");
   };
@@ -1298,7 +1441,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
       const l = live.current.loop;
       if (!l) return;
       if (!live.current.loopOn) {
-        const bar = posRef.current / 4;
+        const bar = posRef.current / live.current.bpb;
         if (bar < l.a || bar > l.b) seek(l.a);
         setLoopOn(true);
       } else setLoopOn(false);
@@ -1403,12 +1546,12 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   }, []);
 
   // keep the playing row in view
-  const curBar = Math.min(bars.length - 1, Math.floor(pos / 4));
-  const curRow = Math.floor(curBar / perRow);
+  const curBar = Math.min(bars.length - 1, Math.floor(pos / bpb));
+  const curRow = Math.max(0, chartRows.findIndex((r) => r.units.some((u) => u.bar <= curBar && curBar <= u.endBar)));
   useEffect(() => {
     if (!playing || !follow) return;
     rowRefs.current[curRow]?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-  }, [curRow, perRow, playing, follow]);
+  }, [curRow, chartPerRow, playing, follow]);
 
   // palette selection stays visible
   const filtered = commands.filter((c) => `${c.label} ${c.id} ${c.group}`.toLowerCase().includes(query.toLowerCase()));
@@ -1425,7 +1568,42 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   // The chord to diagram: guitar follows the capo shape; every other instrument voices the sounding chord.
   const diagramName = instrument === "guitar" && capo > 0 ? transposeChord(curName, -capo, flats) : curName;
   const curRoot = chordRoot(curName);
-  const beatInBar = Math.floor(pos % 4);
+  const beatInBar = Math.floor(pos % bpb);
+  const effBpm = Math.round((bpm * speed) / 100);
+  const origKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], 0, flats);
+  const newKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], semis, flats);
+  // Meter, key regions and tempo map from the analysis (4/4, single key and
+  // steady tempo when there is none — the demo song has none).
+  const ts: TimeSignature = analysis?.timeSignature ?? DEFAULT_TS;
+  const tsLabel = timeSignatureLabel(ts);
+  const keyRegions = analysis?.keyChanges ?? [];
+  const regionLabel = (r: { key: string; mode: string }) =>
+    `${transposeChord(r.key, semis, flats)} ${r.mode}`;
+  const keySeq = keyRegions.length > 1 ? keyRegions.map(regionLabel).join(" → ") : "";
+  const tempoMap = analysis?.tempoChanges ?? [];
+  const tempoSeq = tempoMap.length > 1
+    ? tempoMap.map((t) => String(Math.round(t.bpm))).filter((v, i, a) => i === 0 || v !== a[i - 1]).join(" → ")
+    : "";
+  const tsChanges = analysis?.timeSignatureChanges ?? [];
+  const tsSeq = tsChanges.length > 1
+    ? tsChanges.map((c) => `${c.numerator}/${c.denominator}`).filter((v, i, a) => i === 0 || v !== a[i - 1]).join(" → ")
+    : "";
+  const curTempo = analysis ? bpmAtBeat(analysis, pos, bpm) : bpm;
+  const curKeyInfo = keyAtBeat(analysis, pos);
+  const headerKey = curKeyInfo && keyRegions.length > 1
+    ? { key: transposeChord(curKeyInfo.key, semis, flats), mode: curKeyInfo.mode }
+    : { key: newKeyName, mode: keyMode };
+  const keyMarksForBar = keyRegions.length > 1
+    ? keyRegions.map((r) => ({
+        startBeat: r.startBeat ?? 0,
+        endBeat: r.endBeat ?? total,
+        label: regionLabel(r),
+      }))
+    : [];
+  const tempoMarksForBar = tempoMap.map((t) => ({
+    beat: t.beat,
+    bpm: Math.round(t.bpm * (speed / 100)),
+  }));
   // Next chord for the player panel
   const nextChordName = (() => {
     const next = events.find((e) => e.start > pos);
@@ -1442,9 +1620,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const lyricsReady = demoChart;
   const sectionsReady = demoChart && sections.length > 0;
 
-  const barClick = (bi: number, e: React.MouseEvent) => {
+  const barClick = (bi: number, e: React.MouseEvent, endBar = bi) => {
     if (e.shiftKey) {
-      setLoop({ a: Math.min(anchor.current, bi), b: Math.max(anchor.current, bi) });
+      const a = Math.min(anchor.current, bi);
+      const b = Math.max(anchor.current, endBar);
+      setLoop({ a, b });
       setLoopOn(true);
     } else {
       anchor.current = bi;
@@ -1483,13 +1663,12 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const run = (id: string) => commands.find((c) => c.id === id)?.run();
   const keyOf = (id: string) => prettyCombo(binds[id] ?? "");
   const toggleSec = (id: string) => setClosedSecs((c) => ({ ...c, [id]: !c[id] }));
-  const effBpm = Math.round((bpm * speed) / 100);
-  const origKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], 0, flats);
-  const newKeyName = transposeChord(ROOT_PC_NAMES[songKeyPc], semis, flats);
   // An imported song has no key until its analysis reports one — never show the demo's.
   const keyInfo = !analysis && !track.demo
     ? (track.state === "error" ? "Key not detected — retry the analysis" : "Detecting key…")
-    : semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
+    : keyRegions.length > 1
+      ? `${keySeq}${semis ? ` (transposed ${semis > 0 ? "+" : ""}${semis})` : ""}`
+      : semis ? `${origKeyName} ${keyMode} → ${newKeyName} ${keyMode}` : `${newKeyName} ${keyMode}`;
   const stemItems = analysis?.hasStems ? REAL_STEM_ITEMS : STEMS;
   const mixerPct = stemsReady ? 100 : (imp?.steps.demucs?.pct ?? 0);
   const jobStep = imp && importInProgress(imp)
@@ -1519,9 +1698,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         </div>
         {ui.showTitlePills && !pending && (
         <div className="tb-pills">
-          <span className="pill-tag"><i className="dot blue" />{newKeyName} {keyMode}{semis ? ` · was ${origKeyName}` : ""}</span>
-          <span className="pill-tag">{bpm} bpm</span>
-          <span className="pill-tag">4/4</span>
+          <span className="pill-tag"><i className="dot blue" />{headerKey.key} {headerKey.mode}{semis && keyRegions.length <= 1 ? ` · was ${origKeyName}` : ""}</span>
+          {keySeq && <span className="pill-tag pill-change" title={`Key changes: ${keySeq}`}><Icon name="music" size={11} />{keySeq}</span>}
+          <span className="pill-tag" title={tempoSeq ? `Tempo changes: ${tempoSeq} bpm` : undefined}>{tempoSeq ? `${tempoSeq} bpm` : `${curTempo} bpm`}</span>
+          <span className="pill-tag" title={tsSeq ? `Time signature changes: ${tsSeq}` : "Time signature"}>{tsLabel}</span>
+          {tsSeq && <span className="pill-tag pill-change" title={`Time signature changes: ${tsSeq}`}>{tsSeq}</span>}
           <span className="pill-tag">{bars.length} bars</span>
         </div>
         )}
@@ -1609,8 +1790,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
               </button>
               <button type="button" className="icon-btn tp-restart" onClick={() => run("transport.restart")} disabled={pending} title={`Restart · ${keyOf("transport.restart")}`} aria-label="Restart" data-command="transport.restart"><Icon name="restart" size={16} /></button>
               <div className="tp-stats">
-                <div className="tp-stat"><span>{countIn ? "Count-in" : "Bar"}</span>{pending ? <b className="tp-pending"><i>—</i></b> : <b>{countIn ? countIn : curBar + 1}<small>/{countIn ? 4 : bars.length}</small></b>}</div>
-                <div className="tp-stat"><span>Beat</span><div className="beat-dots">{[0, 1, 2, 3].map((b) => <i key={b} className={!pending && b === (countIn ? countIn - 1 : beatInBar) ? "on" : ""} />)}</div></div>
+                <div className="tp-stat"><span>{countIn ? "Count-in" : "Bar"}</span>{pending ? <b className="tp-pending"><i>—</i></b> : <b>{countIn ? countIn : curBar + 1}<small>/{countIn ? Math.round(bpb) : bars.length}</small></b>}</div>
+                <div className="tp-stat"><span>Beat</span><div className="beat-dots">{Array.from({ length: Math.round(bpb) }, (_, b) => <i key={b} className={!pending && b === (countIn ? countIn - 1 : beatInBar) ? "on" : ""} />)}</div></div>
                 <div className="tp-stat tp-time"><span>Time</span>{pending ? <b className="tp-pending"><i>—:—</i></b> : <b><u ref={(el) => { timeRef.current = el; if (el) el.textContent = fmt((posRef.current * 60) / live.current.bpm); }}>{fmt(0)}</u><small>/ {fmt((total * 60) / bpm)}</small></b>}</div>
               </div>
             </div>
@@ -1692,9 +1873,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
           {ui.showTimeline && !pending && (
             <SeekBar
               bars={bars.length} total={total} pos={pos} bpm={bpm}
+              beatsPerBar={bpb}
               loop={loop} loopOn={loopOn} named={named}
               sections={sections} sectionsReady={sectionsReady} sectionsPending={!analysis}
               chordMarks={chordMarks} follow={follow} wave={wave}
+              keyMarks={keyMarksForBar} tempoMarks={tempoMarksForBar}
               playing={playing} getPos={() => posRef.current}
               onSeekBeat={seekBeat} onLoopDrag={loopDrag} onLoopCreate={loopCreate}
               onLoadLoop={loadLoop} onSectionLoop={setSectionLoop}
@@ -1767,37 +1950,56 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
             )}
             {centreTab === "chords" && !pending && (
             <div className="chart" ref={chartRef}>
-          {Array.from({ length: Math.ceil(bars.length / perRow) }, (_, r) => (
-            <div key={r} className="chart-row" style={{ ["--per" as any]: perRow }} ref={(el) => { rowRefs.current[r] = el; }}>
-              {bars.slice(r * perRow, r * perRow + perRow).map((bar, k) => {
-                const bi = r * perRow + k;
+          {chartRows.map((row, r) => (
+            <div key={r} className="chart-row" style={{ ["--per" as any]: row.cols }} ref={(el) => { rowRefs.current[r] = el; }}>
+              {row.units.map((u) => {
+                const bi = u.bar;
+                const isLong = u.kind === "long";
+                const cells = u.cells;
+                const bar = bars[bi];
                 const sc = sectionOf(bi);
-                const inLoop = !!loop && bi >= loop.a && bi <= loop.b;
-                const isCur = bi === curBar;
-                const singleName = bar.cells.length === 1 && editing?.bar !== bi ? disp(bar.cells[0].name) : null;
+                const inLoop = !!loop && !(u.endBar < loop.a || bi > loop.b);
+                const loopA = !!loop && loop.a >= bi && loop.a <= u.endBar;
+                const loopB = !!loop && loop.b >= bi && loop.b <= u.endBar;
+                const isCur = curBar >= bi && curBar <= u.endBar;
+                const singleOrigin = cells.length === 1 ? u.origins[0] : null;
+                const singleName = singleOrigin && editing?.bar !== singleOrigin.bar ? disp(cells[0].name) : null;
                 const singleShape = singleName && capo > 0 ? transposeChord(singleName, -capo, flats) : singleName;
+                const uStart = bi * bpb;
+                const uEnd = (u.endBar + 1) * bpb;
+                const headFrac = clamp((posRef.current - uStart) / Math.max(1e-6, uEnd - uStart), 0, 1);
                 return (
-                  <Card key={bi}
-                    className={`bar-card gap-0 py-0 shadow-none ${bar.cells.length > 1 ? "multi" : ""} ${isCur ? "cur" : ""} ${inLoop ? (loopOn ? "loop" : "loop-off") : ""} ${loop && bi === loop.a ? "la" : ""} ${loop && bi === loop.b ? "lb" : ""}`}
-                    onClick={(e) => barClick(bi, e)}>
+                  <Card key={`${u.kind}-${bi}`}
+                    style={{ gridColumn: `span ${u.span}` }}
+                    className={`bar-card gap-0 py-0 shadow-none ${isLong ? "long-block" : ""} ${cells.length > 1 ? "multi" : ""} ${isCur ? "cur" : ""} ${inLoop ? (loopOn ? "loop" : "loop-off") : ""} ${loopA ? "la" : ""} ${loopB ? "lb" : ""}`}
+                    onClick={(e) => barClick(bi, e, u.endBar)}>
                     <div className="bar-top">
-                      {ui.showBarNumbers && <span className="bar-no">{String(bi + 1).padStart(2, "0")}</span>}
+                      {ui.showBarNumbers && (
+                        <span className="bar-no">
+                          {isLong ? `${String(bi + 1).padStart(2, "0")}–${String(u.endBar + 1).padStart(2, "0")}` : String(bi + 1).padStart(2, "0")}
+                        </span>
+                      )}
+                      {isLong && <span className="bar-span" title={`Chord held for ${u.span} bars`}>{u.span} bars</span>}
                       {ui.showSectionTags && sectionsReady && bi === sc.start && <span className="bar-tag"><i style={{ background: SECTION_TONE[sc.name] }} />{sc.name}</span>}
-                      <button type="button" className="bar-split" title={bar.cells.length === 1 ? "Split into two chords" : "Merge to one chord"}
-                        aria-label={bar.cells.length === 1 ? `Split bar ${bi + 1}` : `Merge bar ${bi + 1}`}
-                        onClick={(e) => { e.stopPropagation(); toggleSplit(bi); }}>{bar.cells.length === 1 ? "÷" : "="}</button>
+                      {!isLong && (
+                        <button type="button" className="bar-split" title={cells.length === 1 ? "Split into two chords" : "Merge to one chord"}
+                          aria-label={cells.length === 1 ? `Split bar ${bi + 1}` : `Merge bar ${bi + 1}`}
+                          onClick={(e) => { e.stopPropagation(); toggleSplit(bi); }}>{cells.length === 1 ? "÷" : "="}</button>
+                      )}
                     </div>
                     <div className="bar-body">
                     <div className="bar-cells">
-                      {bar.cells.map((c, ci) => {
-                        const isEd = editing?.bar === bi && editing.cell === ci;
+                      {cells.map((c, ci) => {
+                        const org = u.origins[ci] ?? { bar: bi, cell: ci };
+                        const isEd = editing?.bar === org.bar && editing.cell === org.cell;
                         const name = disp(c.name);
+                        const hot = isCur && !!curBlock && curBlock.bar === org.bar && curBlock.cell === org.cell;
                         return (
-                          <div key={ci} className={`cell ${isCur && curEvent.cell === ci ? "hot" : ""}`}
-                            onDoubleClick={(e) => { e.stopPropagation(); startEdit(bi, ci); }}>
+                          <div key={ci} className={`cell ${hot ? "hot" : ""}`}
+                            onDoubleClick={(e) => { e.stopPropagation(); startEdit(org.bar, org.cell); }}>
                             {isEd ? (
                               <input autoFocus className={`chord-input ${editErr ? "bad" : ""}`} value={editVal}
-                                aria-label={`Chord for bar ${bi + 1}`}
+                                aria-label={`Chord for bar ${org.bar + 1}`}
                                 onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
                                 onChange={(e) => { setEditVal(e.target.value); setEditErr(false); }}
                                 onBlur={finishEdit}
@@ -1822,12 +2024,12 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                                   </>
                                 )}
                                 {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
-                                {bar.cells.length > 1 && instrument !== "chords" && ui.showSplitDiagrams &&
-                                  (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && isCur && curEvent.cell === ci)) && (
+                                {cells.length > 1 && instrument !== "chords" && ui.showSplitDiagrams &&
+                                  (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && hot)) && (
                                   <InstrumentDiagram
                                     name={instrument === "guitar" && capo > 0 ? transposeChord(name, -capo, flats) : name}
                                     instrument={instrument} className="bar-cd bar-cd-split"
-                                    active={isCur && curEvent.cell === ci && ui.showFingerHighlight}
+                                    active={hot && ui.showFingerHighlight}
                                     showFret={ui.showFretTextOnBlocks} labels={ui.chordDiagramSize === "lg"} />
                                 )}
                               </>
@@ -1844,10 +2046,11 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                         showFret={ui.showFretTextOnBlocks} labels={ui.chordDiagramSize !== "sm"} />
                     )}
                     </div>
-                    {ui.showBeatDots && <div className="bar-beats">{[0, 1, 2, 3].map((b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
-                    {lyricsReady && showLyrics && <div className="bar-lyric">{bar.lyric ?? "\u00A0"}</div>}
-                    {isCur && <div className="bar-head" ref={(el) => { headRef.current = el; if (el) el.style.transform = `translate3d(${(posRef.current % 4) * 25}cqw,0,0)`; }} />}
-                    {isCur && <span key={`${curEvent.start}:${curName}`} className="bar-chord-flash" aria-hidden="true" />}
+                    {ui.showBeatDots && <div className="bar-beats">{Array.from({ length: Math.round(bpb) }, (_, b) => <i key={b} className={isCur && !countIn && b === beatInBar ? "on" : ""} />)}</div>}
+                    {isLong && <div className="bar-hold" aria-hidden="true"><i /><i /><i /></div>}
+                    {lyricsReady && showLyrics && !isLong && <div className="bar-lyric">{bar?.lyric ?? "\u00A0"}</div>}
+                    {isCur && <div className="bar-head" ref={(el) => { headRef.current = el; if (el) el.style.transform = `translate3d(${(headFrac * 100).toFixed(2)}cqw,0,0)`; }} />}
+                    {isCur && <span key={`${curEvent?.start}:${curName}`} className="bar-chord-flash" aria-hidden="true" />}
                   </Card>
                 );
               })}
@@ -1858,7 +2061,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
             {centreTab === "roll" && (
               <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
                 onSeekBeat={seekBeat} follow={follow}
-                notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null} />
+                notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null}
+                beatsPerBar={bpb} notesEngine={analysis?.notesEngine ?? null} />
             )}
             {centreTab === "lyrics" && (
               <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
@@ -1875,7 +2079,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                 {splitTab === "roll" ? (
                   <PianoRoll events={events} disp={disp} pos={pos} total={total} bpm={bpm}
                     onSeekBeat={seekBeat} follow={follow}
-                    notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null} />
+                    notes={analysis?.notes ?? null} noteShift={semis} beatTimes={analysis?.beats ?? null}
+                    beatsPerBar={bpb} notesEngine={analysis?.notesEngine ?? null} />
                 ) : (
                   <LyricsPane bars={bars} curBar={curBar} lyricsReady={lyricsReady} onSeekBar={seek} />
                 )}

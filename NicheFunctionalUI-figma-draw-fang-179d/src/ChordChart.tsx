@@ -172,7 +172,7 @@ export default function ChordChart({
                       {match !== undefined && (
                         <span
                           className={cn("cc-verify", match >= 0.99 ? "full" : match >= 0.6 ? "ok" : "low")}
-                          title={`Basic Pitch heard ${Math.round(match * 100)}% of this chord's notes while it played — a quick check that the detected chord matches the audio.`}
+                          title={`The note transcription heard ${Math.round(match * 100)}% of this chord's notes while it played — a quick check that the detected chord matches the audio.`}
                         >
                           {match >= 0.99 ? "✓ verified" : `${Math.round(match * 100)}% match`}
                         </span>

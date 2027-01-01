@@ -26,7 +26,9 @@ export function Cover({ t, size = 56 }: { t: Track; size?: number }) {
 
 const ready = trackReady;
 const failed = (t: Track) => t.state === "error";
-const sourceLabel = (s: string) => (s === "link" ? "Direct link" : s === "file" ? "Local file" : s);
+const sourceLabel = (s: string) => (s === "link" ? "Direct link" : s === "file" ? "Local file" : s === "folder" ? "Folder" : s);
+const tempoLabel = (t: Track) =>
+  t.tempoChanges?.length ? `${t.tempoChanges.join(" → ")} bpm` : t.bpm ? `${t.bpm} bpm` : "Tempo pending";
 const keyLabel = (t: Track) => (t.key === "Detecting" && failed(t) ? "Not analysed" : t.key);
 
 /** Animated equaliser bars — the mark for anything still being imported or analysed. */
@@ -94,7 +96,11 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
                   <p className="hero-sub">{sub}</p>
                   {ready(first) && (
                     <div className="meta-row">
-                      <span>{first.key}</span><i /><span>{first.bpm ? `${first.bpm} bpm` : "Tempo pending"}</span><i /><span>4/4</span>
+                      <span>{first.key}</span>
+                      {first.keyChanges?.length ? <><i /><span title="Key changes">{first.keyChanges.join(" → ")}</span></> : null}
+                      <i /><span title={first.tempoChanges?.length ? "Tempo changes" : undefined}>{tempoLabel(first)}</span>
+                      {(first.timeSignature || first.demo) && <><i /><span title="Time signature">{first.timeSignature ?? "4/4"}</span></>}
+                      {first.duration ? <><i /><span>{Math.floor(first.duration / 60)}:{String(Math.round(first.duration % 60)).padStart(2, "0")}</span></> : null}
                     </div>
                   )}
                   <p className="dim">Last practised {ago(first.openedAt, "never")}</p>
@@ -144,7 +150,7 @@ export function Home({ tracks, onOpen, onImport, goLibrary }: {
           <button key={t.id} className={`song-card ${ready(t) ? "" : "pending"}`} onClick={() => onOpen(t)}>
             <Cover t={t} size={120} />
             <b>{t.title}</b>
-            <span className="dim">{ready(t) ? `${t.key} · ${t.bpm} bpm` : t.artist}</span>
+            <span className="dim">{ready(t) ? `${t.key} · ${tempoLabel(t)}${t.timeSignature && t.timeSignature !== "4/4" ? ` · ${t.timeSignature}` : ""}` : t.artist}</span>
             <Badge t={t} />
           </button>
         ))}
@@ -177,7 +183,7 @@ export function Library({ tracks, onOpen, onImport, onRemove }: {
   };
   const query = q.trim().toLowerCase();
   const list = tracks.filter((t) =>
-    `${t.title} ${t.artist} ${t.key}`.toLowerCase().includes(query) &&
+    `${t.title} ${t.artist} ${t.key} ${t.timeSignature ?? ""} ${(t.keyChanges ?? []).join(" ")}`.toLowerCase().includes(query) &&
     (f === "all" || (f === "ready" ? ready(t) : !ready(t))),
   );
   const counts = { all: tracks.length, ready: tracks.filter(ready).length, busy: tracks.filter((t) => !ready(t)).length };
@@ -214,7 +220,10 @@ export function Library({ tracks, onOpen, onImport, onRemove }: {
                 <b>{t.title}</b>
                 <span>{t.artist} · {sourceLabel(t.source)}</span>
               </div>
-              <div className="row-key"><b>{keyLabel(t)}</b><span>{t.bpm ? `${t.bpm} bpm` : ready(t) ? "Tempo pending" : failed(t) ? "Tap to retry" : "Analysing"}</span></div>
+              <div className="row-key">
+                <b>{keyLabel(t)}</b>
+                <span>{t.bpm || t.tempoChanges?.length ? tempoLabel(t) : ready(t) ? "Tempo pending" : failed(t) ? "Tap to retry" : "Analysing"}{t.timeSignature && ready(t) ? ` · ${t.timeSignature}` : ""}</span>
+              </div>
               <div className="row-status">
                 {ready(t) ? <span className="badge ok"><i />Ready</span> : failed(t) ? (
                   <span className="badge fail"><i />{t.error === "Cancelled" ? "Cancelled" : "Failed"}</span>
@@ -267,9 +276,10 @@ export function Settings() {
   };
   const models: [string, string, IconName][] = [
     ["Demucs", "Stem separation", "waveform"],
-    ["Basic Pitch", "Note transcription", "piano"],
-    ["Beat This!", "Beats and bars", "pulse"],
-    ["lv-chordia", "Chord detection", "music"],
+    ["S-KEY (ChromaNet)", "Key & modulations", "music"],
+    ["Beat This!", "Beats, tempo & time signature", "pulse"],
+    ["lv-chordia", "Chord detection (verified against notes)", "music"],
+    ["Basic Pitch", "Note transcription (built-in CQT fallback)", "piano"],
     ["All-In-One", "Section labels", "target"],
     ["Whisper small", "Lyrics", "command"],
   ];
@@ -313,7 +323,7 @@ export function Settings() {
             ]} />
         </div>
         <div className="line">
-          <div><b>Count-in before playback</b><span>Four clicks at the chosen speed.</span></div>
+          <div><b>Count-in before playback</b><span>One bar of clicks at the chosen speed.</span></div>
           <Switch on={s.countIn} label="Count-in" onChange={(countIn) => set({ countIn })} />
         </div>
         <div className="line">
@@ -349,15 +359,23 @@ export function Settings() {
   );
 }
 
-export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (songs: PendingSong[]) => void }) {
+export function ImportSheet({ onClose, onAdd, onAddBatch }: {
+  onClose: () => void;
+  onAdd: (songs: PendingSong[]) => void;
+  /** Queue every audio file in a folder on the analysis-server machine. */
+  onAddBatch?: (path: string) => Promise<void>;
+}) {
   const [url, setUrl] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
+  const [folderPath, setFolderPath] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
   // Once files are accepted the sheet acknowledges them with a short animated
   // "adding" state before handing over to the song, so the drop never feels ignored.
   const [adding, setAdding] = useState<string[] | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
   const handoff = useRef<number>(0);
   // Escape is ignored while adding; read through a ref so this effect never
   // re-runs on `adding` (its cleanup must not cancel the handoff timer).
@@ -380,12 +398,30 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (s
     handoff.current = window.setTimeout(() => onAdd(songs), prefersReducedMotion() ? 0 : 650);
   };
 
-  const pick = (files: FileList | null) => {
+  const pick = (files: FileList | null, source: "file" | "folder" = "file") => {
     if (!files?.length) return;
-    const ok = [...files].filter((x) => OK.test(x.name));
+    const all = [...files];
+    const ok = all.filter((x) => OK.test(x.name));
     if (!ok.length) return setErr("Use MP3, WAV, FLAC, OGG or M4A files.");
-    if (ok.length < files.length) setErr(`${files.length - ok.length} file${files.length - ok.length === 1 ? "" : "s"} skipped — not a supported audio type.`);
-    submit(ok.map((f) => ({ title: clean(f.name), source: "file", file: f })));
+    if (source === "file" && ok.length < all.length) setErr(`${all.length - ok.length} file${all.length - ok.length === 1 ? "" : "s"} skipped — not a supported audio type.`);
+    else if (source === "folder") setErr("");
+    submit(ok.map((f) => ({ title: clean(f.name), source, file: f })));
+  };
+  // A folder on the server machine is queued in one request; the server
+  // analyses every supported audio file inside it (recursively).
+  const addBatch = async () => {
+    const path = folderPath.trim();
+    if (!path || !onAddBatch || batchBusy) return;
+    setBatchBusy(true);
+    setErr("");
+    try {
+      await onAddBatch(path);
+      onClose();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBatchBusy(false);
+    }
   };
   // A direct link is downloaded here and analysed like a local file, so it
   // gets real results too. The host has to allow cross-origin requests.
@@ -447,8 +483,13 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (s
           <span className="drop-icon"><Icon name="upload" size={21} /></span>
           <b>Drop audio files here</b>
           <span>MP3, WAV, FLAC, OGG or M4A — one song or several at once</span>
-          <button className="btn btn-secondary" onClick={() => file.current?.click()}>Choose files</button>
+          <div className="drop-actions">
+            <button className="btn btn-secondary" onClick={() => file.current?.click()}>Choose files</button>
+            <button className="btn btn-secondary" onClick={() => folder.current?.click()}>Choose folder</button>
+          </div>
           <input ref={file} type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*" multiple hidden onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+          <input ref={folder} type="file" multiple hidden {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+            onChange={(e) => { pick(e.target.files, "folder"); e.target.value = ""; }} />
         </div>
         <div className="or"><span>or paste a direct link</span></div>
         <div className="url-row">
@@ -460,6 +501,22 @@ export function ImportSheet({ onClose, onAdd }: { onClose: () => void; onAdd: (s
           </label>
           <button className="btn btn-primary" onClick={() => void link()} disabled={!url.trim() || busy}>{busy ? "Downloading…" : "Add"}</button>
         </div>
+        {onAddBatch && (
+          <>
+            <div className="or"><span>or batch-process a folder on this computer (server path)</span></div>
+            <div className="url-row">
+              <label className="search-field">
+                <Icon name="upload" size={15} />
+                <input placeholder="C:\Music\Album" value={folderPath}
+                  onChange={(e) => { setFolderPath(e.target.value); setErr(""); }}
+                  onKeyDown={(e) => e.key === "Enter" && !batchBusy && void addBatch()} />
+              </label>
+              <button className="btn btn-primary" onClick={() => void addBatch()} disabled={!folderPath.trim() || batchBusy}>
+                {batchBusy ? "Queueing…" : "Queue folder"}
+              </button>
+            </div>
+          </>
+        )}
         {err && <p className="err" role="alert"><Icon name="info" size={13} />{err}</p>}
         <p className="sheet-note">YouTube and Spotify links are left out because downloading from them breaks their terms. Direct audio links keep everything above board.</p>
         </>

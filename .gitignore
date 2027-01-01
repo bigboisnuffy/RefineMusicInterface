@@ -33,6 +33,12 @@ models/
 model-weights/
 demucs/
 
+# Exception: the vendored S-KEY package bundles its MIT-licensed checkpoint
+# (765 KB) the way upstream does — without it a fresh clone cannot run the
+# key step, and the package has no download path of its own.
+!NicheFunctionalUI-figma-draw-fang-179d/analysis/skey_infer/models/
+!NicheFunctionalUI-figma-draw-fang-179d/analysis/skey_infer/models/skey.pt
+
 # ---- Audio sources & separated stems ----
 # The app ships a synthesized demo; real recordings/stems stay local.
 *.wav

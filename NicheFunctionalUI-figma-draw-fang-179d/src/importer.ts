@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { db, type Track } from "./db";
-import { addSteps, fileUrl, getJob, loadResults, startJob, type JobView, type RealStepId, type SongAnalysis } from "./analysis";
+import {
+  addSteps, fileUrl, getJob, keyLabel, loadResults, startJob, timeSignatureLabel,
+  type JobView, type RealStepId, type SongAnalysis,
+} from "./analysis";
 
 /* App-wide analysis runner. Importing used to live inside the song screen, so
    pressing Back mid-analysis orphaned the job: the library row sat at 0%,
@@ -127,17 +130,35 @@ async function finish(trackId: number, job: JobView) {
   const sa: SongAnalysis = await loadResults(job);
   const lastBeat = sa.beats?.[sa.beats.length - 1] ?? 0;
   const lastChord = sa.chords?.[sa.chords.length - 1]?.end ?? 0;
+  const keyRuns = sa.keyChanges.length > 1
+    ? [...new Set(sa.keyChanges.map((k) => keyLabel(k)))]
+    : [];
+  const tempos = [...new Set(sa.tempoChanges.map((t) => String(Math.round(t.bpm))))];
   await updateTrack(trackId, {
     analysis: sa,
     jobId: job.id,
-    key: sa.key ? `${sa.key.key} ${sa.key.mode}` : "Not detected",
+    key: sa.key ? keyLabel(sa.key) : "Not detected",
     bpm: sa.bpm ?? 0,
+    timeSignature: timeSignatureLabel(sa.timeSignature),
+    keyChanges: keyRuns.length > 1 ? keyRuns : undefined,
+    tempoChanges: tempos.length > 1 ? tempos : undefined,
     duration: Math.round(Math.max(lastBeat, lastChord)),
     progress: 100,
     state: "ready",
     error: null,
   });
   set(trackId, { phase: "done", jobId: job.id, finishedAt: Date.now() });
+  // Cache the audio bytes in IndexedDB for server-backed (batch) songs so the
+  // library keeps every song self-contained and reopenable offline.
+  void (async () => {
+    try {
+      if (await db.audio.get(trackId)) return;
+      const r = await fetch(sa.sourceUrl);
+      if (!r.ok) return;
+      const blob = await r.blob();
+      if (blob.size) await db.audio.put({ id: trackId, blob, name: sa.audioName });
+    } catch { /* the server copy still plays while it is up */ }
+  })();
 }
 
 async function fail(trackId: number, error: string) {
@@ -163,7 +184,12 @@ async function run(trackId: number, wanted: RealStepId[], reuseJob: boolean) {
     if (reuseJob && t.jobId) {
       try {
         const prev = await getJob(t.jobId);
-        if (prev.state === "done" || prev.state === "error") {
+        if (prev.state === "done") {
+          // A batch job can finish before its library row is picked up: use its
+          // results straight away. A song that already has results runs extras.
+          if (!t.analysis) { await finish(trackId, prev); return; }
+          job = await addSteps(t.jobId, steps);
+        } else if (prev.state === "error") {
           // A finished job already holds this song's audio; extra passes merge into its results.
           job = await addSteps(t.jobId, steps);
         } else if (prev.state === "queued" || prev.state === "running") {

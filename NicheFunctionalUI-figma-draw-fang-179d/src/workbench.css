@@ -24,59 +24,22 @@
   --tb-h: 40px;
   --sb-h: 20px;
   --r-xs: 6px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 22px;
   --r-full: 999px;
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.2);
   --shadow-md: 0 4px 12px rgba(0,0,0,0.35);
   --shadow-lg: 0 8px 24px rgba(0,0,0,0.4);
   --shadow-xl: 0 24px 80px rgba(0,0,0,0.55);
-  --transition-fast: 0.12s var(--ease);
-  --transition-base: 0.18s var(--ease);
-  --transition-slow: 0.28s var(--ease);
-  --transition-spring: 0.28s var(--ease-spring);
 }
 
-/* Reduced motion */
-.reduce-motion *,
-.reduce-motion *::before,
-.reduce-motion *::after {
-  animation-duration: 0.01ms !important;
-  transition-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-}
-
-/* High contrast focus rings - applied to all interactive elements */
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: 2px;
-}
-
-/* Remove outline for mouse users, keep for keyboard */
-:focus:not(:focus-visible) { outline: none; }
-
-/* Custom scrollbars */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--hairline-2); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
-::-webkit-scrollbar-corner { background: transparent; }
-
-/* Firefox scrollbars */
-* { scrollbar-width: thin; scrollbar-color: var(--hairline-2) transparent; }
+/* Reduced-motion, focus rings and scrollbars are defined once in styles.css.
+   (.reduce-motion lives on the app stage; the global rule there covers every
+   animation/transition in this file, including the import.css sheet.) */
 
 /* ---------- title bar ---------- */
 .titlebar {
   grid-column: 1 / -1; grid-row: 1; display: flex; align-items: center; gap: 12px;
-  padding: 0 16px; background: color-mix(in srgb, var(--canvas-2) 72%, transparent);
-  backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  padding: 0 16px; background: color-mix(in srgb, var(--canvas-2) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.3); -webkit-backdrop-filter: blur(16px) saturate(1.3);
   border-bottom: 1px solid var(--hairline); z-index: 30;
   height: var(--tb-h);
 }
@@ -113,8 +76,9 @@ textarea:focus-visible,
   min-width: 280px; max-height: 300px; overflow-y: auto;
   background: var(--panel-bg); border: 1px solid var(--hairline); border-radius: var(--r-md);
   box-shadow: var(--shadow-lg); padding: 4px;
-  animation: fade-in 0.15s var(--ease-out);
+  animation: fade-in 0.15s var(--ease-out) both;
 }
+@keyframes fade-in { from { opacity: 0; } }
 .song-switcher-item {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
   background: none; border: 0; border-radius: var(--r-sm); text-align: left; cursor: pointer;
@@ -150,7 +114,6 @@ textarea:focus-visible,
   padding: 12px; gap: 14px;
   animation: panel-left-in 0.34s var(--ease-out) both;
 }
-@keyframes panel-left-in { from { opacity: 0; transform: translate3d(-10px, 0, 0); } }
 
 .player-section { display: flex; flex-direction: column; gap: 10px; }
 .player-section-title { font-size: 10px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.05em; }
@@ -240,9 +203,7 @@ textarea:focus-visible,
 .mixer-header h3 { font-size: 10px; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.05em; }
 .mixer-chevron { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-3); transition: transform var(--transition-base); }
 .mixer-chevron.open { transform: rotate(180deg); }
-.mixer-body { overflow: hidden; transition: max-height 0.28s var(--ease-out), opacity 0.2s var(--ease); }
-.mixer-body.collapsed { max-height: 0; opacity: 0; pointer-events: none; }
-.mixer-body:not(.collapsed) { max-height: 500px; }
+/* Historical collapsible-mixer helpers (the dock mixer is a grid, see later). */
 .mixer-strips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .mixer-strip { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--surface-2); border: 1px solid var(--hairline); border-radius: var(--r-sm); }
 .mixer-strip.off { opacity: 0.55; }
@@ -255,12 +216,6 @@ textarea:focus-visible,
 .mixer-strip.off .mixer-meter i { background: var(--text-3); }
 .mixer-strip-bottom { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .mixer-strip-bottom em { min-width: 0; text-align: right; font-size: 9px; color: var(--text-3); }
-.ms-row { display: flex; gap: 4px; }
-.ms { width: 22px; height: 20px; padding: 0; border-radius: var(--r-xs); background: var(--surface-3); border: 1px solid var(--hairline); color: var(--text-2); font-size: 9px; font-weight: 700; transition: border-color var(--transition-fast), color var(--transition-fast); }
-.ms:hover:not(:disabled) { border-color: var(--hairline-2); color: var(--text); }
-.ms:focus-visible { outline-offset: 2px; }
-.ms.m.on { background: var(--red); border-color: var(--red); color: #fff; }
-.ms.s.on { background: var(--orange); border-color: var(--orange); color: #1a1205; }
 .mixer-switches-row { display: flex; align-items: center; gap: 8px; }
 
 /* ---------- activity rail ---------- */
@@ -312,7 +267,7 @@ textarea:focus-visible,
   font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; white-space: nowrap;
 }
 .panel-scroll {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 14px;
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 8px 14px;
   display: flex; flex-direction: column; gap: 10px; animation: fade-slide 0.26s var(--ease-out) both;
 }
 @keyframes fade-slide { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
@@ -392,7 +347,7 @@ textarea:focus-visible,
 .st-retry { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--r-xs); background: var(--surface-3); border: 1px solid var(--hairline); color: var(--text-2); font-size: 10.5px; font-weight: 500; transition: border-color var(--transition-fast), color var(--transition-fast); }
 .st-retry:hover { color: var(--text); border-color: var(--hairline-2); }
 .st-retry:focus-visible { outline-offset: 2px; }
-.spinner { width: 10px; height: 10px; display: block; border-radius: 50%; border: 1.5px solid rgba(64, 156, 255, 0.28); border-top-color: var(--blue-hi); animation: spin 0.8s linear infinite; will-change: transform; }
+.spinner { width: 10px; height: 10px; display: block; border-radius: 50%; border: 1.5px solid rgba(64, 156, 255, 0.28); border-top-color: var(--blue-hi); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .queued-dot { width: 5px; height: 5px; display: block; border-radius: 50%; background: var(--text-3); opacity: 0.6; }
 .st-name { flex: 1; display: flex; flex-direction: column; gap: 1px; font-size: 12px; font-weight: 500; line-height: 1.25; }
@@ -400,7 +355,7 @@ textarea:focus-visible,
 .st-pct { font-size: 10.5px; color: var(--text-3); }
 .stages li.ok .st-pct { color: var(--green); }
 .stages li.run .st-pct { color: var(--blue-hi); }
-.st-bar { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--blue); transform-origin: left; transition: transform 0.3s var(--ease); will-change: transform; }
+.st-bar { position: absolute; left: 0; bottom: 0; width: 100%; height: 2px; background: var(--blue); transform-origin: left; transition: transform 0.3s var(--ease); }
 .stages li.ok .st-bar { background: var(--green); opacity: 0.45; }
 
 .side-actions { display: flex; align-items: center; gap: 6px; }
@@ -468,14 +423,11 @@ textarea:focus-visible,
 .now-top em { font-size: 10px; color: var(--teal); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-bottom { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
 .now-chord-wrap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.now-cd, .insp-cd { animation: diagram-in 0.3s var(--ease-spring) both; }
-@keyframes diagram-in { from { opacity: 0.35; transform: translate3d(0, 3px, 0) scale(0.93); } }
-.now-chord { display: inline-flex; align-items: baseline; min-width: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; color: var(--blue-hi); animation: chord-in 0.25s var(--ease-out) both; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@keyframes chord-in { from { opacity: 0; transform: translate3d(0, 4px, 0); } }
+.now-chord { display: inline-flex; align-items: baseline; min-width: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; color: var(--blue-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .now-nashville { display: inline-flex; align-items: baseline; padding: 1px 6px; border-radius: 999px; background: var(--orange-soft); color: var(--orange); font-size: 12px; font-weight: 700; letter-spacing: 0.01em; line-height: 1.2; white-space: nowrap; font-variant-numeric: normal; }
 /* Numerals replace the chord name â€” keep them a step smaller than chord
    names. .chord.now-nashville-only out-specifies .chord's clamp() size. */
-.chord.now-nashville-only { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; color: var(--orange); font-variant-numeric: normal; animation: chord-in 0.25s var(--ease-out) both; }
+.chord.now-nashville-only { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.15; color: var(--orange); font-variant-numeric: normal; }
 .bar-card .chord.now-nashville-only { font-size: clamp(15px, 3.2cqw, 20px); }
 .now-tones { display: flex; gap: 3px; flex: none; }
 .now-tones i { padding: 1px 4px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--hairline); color: var(--text-2); font-size: 9.5px; font-weight: 500; line-height: 1.3; }
@@ -609,15 +561,15 @@ textarea:focus-visible,
 }
 
 /* ---------- chord chart ---------- */
-.chart { position: relative; min-height: 0; overflow-y: auto; padding: 14px 20px 28px; }
+.chart { position: relative; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 28px; }
 .chart-row {
   display: grid; grid-template-columns: repeat(var(--per, 4), minmax(0, 1fr)); gap: var(--bar-gap, 18px); margin-bottom: var(--bar-gap, 18px);
   transform-origin: center;
 }
 .bar-card {
-  position: relative; container-type: inline-size; min-height: var(--bar-min-h, 116px); display: flex; flex-direction: column; overflow: hidden;
+  position: relative; container-type: inline-size; contain: paint; min-height: var(--bar-min-h, 116px); display: flex; flex-direction: column; overflow: hidden;
   padding: var(--bar-pad, 10px 12px 11px); border-radius: var(--card-radius, 14px); background: var(--surface-1); border: 1px solid var(--hairline); cursor: pointer;
-  transition: background-color var(--transition-base), border-color var(--transition-base), transform var(--transition-base), box-shadow var(--transition-base);
+  transition: background-color var(--transition-base), border-color var(--transition-base), transform var(--transition-base);
 }
 .bar-card:hover { background: var(--surface-2); border-color: var(--hairline-2); }
 .bar-card:active { transform: scale(0.992); }
@@ -626,14 +578,11 @@ textarea:focus-visible,
 .bar-card.la { box-shadow: inset 3px 0 0 var(--orange); }
 .bar-card.lb { box-shadow: inset -3px 0 0 var(--orange); }
 .bar-card.la.lb { box-shadow: inset 3px 0 0 var(--orange), inset -3px 0 0 var(--orange); }
-.bar-card.cur { background: color-mix(in srgb, var(--blue) 13%, var(--surface-1)); border-color: color-mix(in srgb, var(--blue) 82%, transparent); animation: bar-cur-in 0.34s var(--ease-spring) both; }
+.bar-card.cur { background: color-mix(in srgb, var(--blue) 13%, var(--surface-1)); border-color: color-mix(in srgb, var(--blue) 82%, transparent); }
 .bar-card.cur::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 55%, transparent), inset 0 0 26px color-mix(in srgb, var(--blue) 22%, transparent);
-  animation: bar-cur-glow 0.44s var(--ease-out) both;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 55%, transparent), inset 0 0 26px color-mix(in srgb, var(--blue) 24%, transparent);
 }
-@keyframes bar-cur-in { from { transform: scale(0.955); } to { transform: scale(1); } }
-@keyframes bar-cur-glow { from { opacity: 0; } to { opacity: 1; } }
 .bar-card.cur.loop { background: color-mix(in srgb, var(--blue) 13%, var(--surface-1)); border-color: color-mix(in srgb, var(--blue) 82%, transparent); }
 .bar-card.cur.la { box-shadow: inset 3px 0 0 var(--orange); }
 .bar-card.cur.lb { box-shadow: inset -3px 0 0 var(--orange); }
@@ -677,45 +626,13 @@ textarea:focus-visible,
 }
 .chord b { font-weight: 650; }
 .chord span { font-weight: 500; color: var(--text-2); }
-.cell.hot .chord { color: var(--blue-hi); text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); animation: chord-pop 0.5s var(--ease-spring) both, chord-glow 1.1s var(--ease-out) both; }
+/* Chord changes are a plain highlight swap (see the workbench rule at the end):
+   no pop, glow flare, underline sweep or flash overlay — they read as late
+   against the beat and cost paint on every change. */
+.cell.hot .chord { color: var(--blue-hi); text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); }
 .cell.hot .chord b { color: var(--blue-hi); }
 .cell.hot .chord span { color: color-mix(in srgb, var(--blue-hi) 72%, white); }
-/* Overshooting pop: the new chord rises, springs past its rest size, then
-   settles — reads as a "hit" rather than a fade-in. */
-@keyframes chord-pop {
-  0% { transform: translate3d(0, 12px, 0) scale(0.78); opacity: 0; }
-  55% { transform: translate3d(0, -3px, 0) scale(1.07); opacity: 1; }
-  78% { transform: translate3d(0, 1px, 0) scale(0.985); }
-  100% { transform: none; opacity: 1; }
-}
-/* The glow behind the active chord flares with the pop, then eases back to
-   the steady halo it holds while playing. */
-@keyframes chord-glow {
-  0% { text-shadow: 0 0 34px color-mix(in srgb, var(--blue) 95%, transparent), 0 0 8px color-mix(in srgb, var(--blue-hi) 80%, transparent); }
-  45% { text-shadow: 0 0 14px color-mix(in srgb, var(--blue) 45%, transparent); }
-  100% { text-shadow: 0 0 18px color-mix(in srgb, var(--blue) 55%, transparent); }
-}
-/* Thin underline that sweeps in beneath the active chord for the first beat,
-   echoing the bar-head playhead. */
-.cell.hot::after {
-  content: ""; position: absolute; left: 0; bottom: 2px; height: 2px; width: 100%;
-  border-radius: 99px; transform-origin: left;
-  background: linear-gradient(90deg, var(--blue-hi), color-mix(in srgb, var(--blue) 30%, transparent));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--blue) 70%, transparent);
-  animation: chord-underline 0.6s var(--ease-out) both;
-}
-@keyframes chord-underline { from { transform: scaleX(0); opacity: 0.9; } 60% { transform: scaleX(1); opacity: 0.85; } to { transform: scaleX(1); opacity: 0; } }
-/* A brief light sweep across the block every time its chord starts, so a
-   chord change (bar to bar or mid-bar) is impossible to miss. */
-.bar-chord-flash {
-  position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
-  background:
-    radial-gradient(120% 170% at 14% 42%, color-mix(in srgb, var(--blue-hi) 38%, transparent), transparent 60%),
-    linear-gradient(90deg, color-mix(in srgb, var(--blue) 26%, transparent), transparent 62%);
-  mix-blend-mode: screen;
-  animation: chord-flash 0.7s var(--ease-out) both;
-}
-@keyframes chord-flash { 0% { opacity: 0; } 14% { opacity: 1; } 100% { opacity: 0; } }
+.bar-chord-flash { display: none; }
 /* In split bars, the active chord is its own block: tint and ring the cell
    so a mid-bar chord change is obvious. */
 .bar-card.multi .bar-cells { gap: 6px; }
@@ -778,12 +695,10 @@ textarea:focus-visible,
 .cd-nut { stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; opacity: 0.95; }
 .cd-mute line { stroke: currentColor; stroke-width: 1.15; stroke-linecap: round; opacity: 0.78; }
 .cd-open { fill: none; stroke: currentColor; stroke-width: 1.1; opacity: 0.78; }
-.cd-dot { fill: var(--blue-hi); transition: fill 0.2s var(--ease), filter 0.2s var(--ease); }
-.cd-barre { fill: var(--blue-hi); opacity: 0.92; transition: fill 0.2s var(--ease), filter 0.2s var(--ease); }
+.cd-dot { fill: var(--blue-hi); transition: fill 0.2s var(--ease); }
+.cd-barre { fill: var(--blue-hi); opacity: 0.92; transition: fill 0.2s var(--ease); }
 .cd-active .cd-dot, .cd-active .cd-barre { fill: #e4f1ff; filter: drop-shadow(0 0 2.5px var(--blue)) drop-shadow(0 0 6px color-mix(in srgb, var(--blue) 75%, transparent)); }
 .cd-active .cd-open, .cd-active .cd-mute line { stroke: var(--blue-hi); }
-.bar-cd .cd-active, .bar-cd .pkb.cd-active { animation: diagram-pop 0.36s var(--ease-spring) both; transform-origin: center; }
-@keyframes diagram-pop { from { opacity: 0.3; transform: translateY(4px) scale(0.9); } to { opacity: 1; transform: none; } }
 .cd-fretno { fill: currentColor; font-family: var(--mono); font-size: 5px; opacity: 0.72; }
 .cd-stringname { fill: currentColor; font-family: var(--mono); font-size: 5.4px; opacity: 0.62; }
 .cd:focus-visible, .pkb:focus-visible, .fbd:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
@@ -796,7 +711,7 @@ textarea:focus-visible,
 .dock-head .btn { height: 26px; padding: 0 9px; border-radius: var(--r-xs); font-size: 11.5px; }
 .dock-status { flex: 1; min-width: 80px; font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dock-close { margin-left: 0; }
-.dock-body { padding: 6px 12px 10px; }
+.dock-body { padding: 6px 12px 10px; overscroll-behavior: contain; }
 .kb { position: relative; display: flex; height: 64px; overflow: hidden; border-radius: 0 0 var(--r-sm) var(--r-sm); background: #0d0d0f; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); user-select: none; }
 .wk { position: relative; flex: 1; padding: 0; border: 0; border-right: 1px solid #aeb0b6; border-radius: 0 0 var(--r-xs) var(--r-xs); background: #e4e4e8; transition: background-color var(--transition-fast); }
 .wk:last-of-type { border-right: 0; }
@@ -920,9 +835,10 @@ textarea:focus-visible,
 .ramp-row input { width: 40px; height: 24px; padding: 0 4px !important; border-radius: var(--r-xs) !important; text-align: center; font-size: 10.5px; }
 
 /* ---------- status bar ---------- */
-.statusbar { grid-column: 1 / -1; grid-row: 3; display: flex; align-items: center; height: var(--sb-h); overflow: hidden; white-space: nowrap; background: color-mix(in srgb, #000 68%, transparent); backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5); border-top: 1px solid var(--hairline); color: var(--text-2); position: relative; z-index: 26; }
+/* Solid bottom strip: no backdrop-filter, so scrolling the chart never forces
+   a full-width blur repaint on every frame. */
+.statusbar { grid-column: 1 / -1; grid-row: 3; display: flex; align-items: center; height: var(--sb-h); overflow: hidden; white-space: nowrap; background: var(--canvas-2); border-top: 1px solid var(--hairline); color: var(--text-2); position: relative; z-index: 26; }
 .drawer-scrim { position: fixed; inset: var(--tb-h) 0 var(--sb-h) 0; z-index: 20; background: rgba(0, 0, 0, 0.5); animation: scrim-in 0.2s var(--ease-out) both; }
-@keyframes scrim-in { from { opacity: 0; } }
 .sb { flex: none; height: 100%; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-right: 1px solid rgba(255, 255, 255, 0.045); font-size: 10px; }
 .sb.grow { flex: 1; border-right: 0; }
 .sb.state i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
@@ -932,10 +848,9 @@ textarea:focus-visible,
 /* ---------- command palette ---------- */
 .palette-scrim { align-items: flex-start; padding-top: 11vh; background: rgba(0, 0, 0, 0.6); }
 .palette { width: min(590px, 100%); max-height: 70vh; display: flex; flex-direction: column; overflow: hidden; background: #1c1c1f; border: 1px solid var(--hairline-2); border-radius: var(--r-lg); box-shadow: var(--shadow-xl); animation: modal-in 0.26s var(--ease-out) both; }
-@keyframes modal-in { from { opacity: 0; transform: translate3d(0, 10px, 0); } }
 .palette-search { display: flex; align-items: center; gap: 11px; padding: 14px 16px; border-bottom: 1px solid var(--hairline); color: var(--text-3); }
 .palette-search input { flex: 1; height: 26px; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: none !important; outline: none !important; font-size: 16px; color: var(--text); }
-.palette-list { flex: 1; min-height: 0; max-height: 380px; overflow-y: auto; list-style: none; margin: 0; padding: 6px; }
+.palette-list { flex: 1; min-height: 0; max-height: 380px; overflow-y: auto; overscroll-behavior: contain; list-style: none; margin: 0; padding: 6px; }
 .palette-list button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 9px 11px; background: none; border: 0; border-radius: var(--r-xs); text-align: left; }
 .palette-list button.on { background: var(--blue); color: #fff; }
 .palette-list em { width: 72px; flex: none; font-size: 11px; color: var(--text-3); }
@@ -952,7 +867,7 @@ textarea:focus-visible,
 .linker-scrim { background: rgba(0, 0, 0, 0.7); }
 .chord-scrim { background: rgba(0, 0, 0, 0.68); }
 .chord-sheet { width: min(880px, 100%); max-height: min(86vh, 780px); display: flex; flex-direction: column; overflow: hidden; background: #151518; border: 1px solid var(--hairline-2); border-radius: var(--r-xl); box-shadow: var(--shadow-xl); animation: modal-in 0.3s var(--ease-out) both; }
-.chord-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 20px; }
+.chord-sheet-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px 20px 20px; }
 .chord-sheet:focus { outline: none; }
 .chord-sheet-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 20px; background: var(--canvas-2); border-top: 1px solid var(--hairline); color: var(--text-3); font-size: 11px; line-height: 1.45; }
 .chord-sheet-foot b { color: var(--text-2); font-weight: 600; }
@@ -975,7 +890,7 @@ textarea:focus-visible,
 .learn-pulse { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--blue-hi); box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.24); animation: breathe 1.1s ease-in-out infinite; }
 .linker-table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .linker-cols { display: grid; grid-template-columns: minmax(0, 1fr) 150px 146px; gap: 12px; padding: 8px 20px; background: var(--canvas-2); border-bottom: 1px solid var(--hairline); font-size: 10px; font-weight: 600; color: var(--text-3); }
-.linker-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px; }
+.linker-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 10px; }
 .linker-group-title { padding: 12px 12px 6px; font-size: 10px; font-weight: 600; color: var(--text-3); }
 .linker-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 146px; align-items: center; gap: 12px; padding: 7px 12px; border-radius: var(--r-sm); }
 .linker-row:hover { background: rgba(255, 255, 255, 0.035); }
@@ -1104,10 +1019,11 @@ textarea:focus-visible,
 .timeline-dock.no-timeline { min-height: 0; }
 .timeline-dock.no-timeline .player-controls { border-bottom: 0; }
 .seekbar { flex: none; overflow: hidden; }
-.sb-scroll { overflow-x: auto; overflow-y: hidden; height: 112px; position: relative; scrollbar-width: thin; }
+.sb-scroll { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; height: 112px; position: relative; scrollbar-width: thin; }
 .sb-inner { position: relative; height: 100%; margin: 0 6px; }
 .sb-secs { position: absolute; left: 0; right: 0; top: 0; height: 32px; display: block; padding: 0 2px; }
 .sb-sec {
+  --tone: var(--blue);
   position: absolute; top: 4px; height: 22px; display: flex; align-items: center; gap: 5px; padding: 0 8px;
   border: 0; border-radius: var(--r-xs); background: color-mix(in srgb, var(--tone) 16%, var(--surface-2));
   color: var(--text-2); font-size: 10px; font-weight: 600; cursor: pointer; overflow: hidden; white-space: nowrap;
@@ -1181,7 +1097,7 @@ textarea:focus-visible,
 /* ---------- piano roll ---------- */
 .roll { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .roll-note, .lyrics-note { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 14px; font-size: 10px; color: var(--text-3); border-bottom: 1px solid var(--hairline); }
-.roll-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; }
+.roll-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative; }
 .roll-inner { position: relative; }
 .roll-keydark { position: absolute; left: 0; right: 0; background: rgba(255, 255, 255, 0.028); pointer-events: none; }
 .roll-pc { position: absolute; left: 5px; transform: translateY(-50%); font-family: var(--mono); font-size: 8px; letter-spacing: -0.02em; color: var(--text-3); pointer-events: none; }
@@ -1207,7 +1123,7 @@ textarea:focus-visible,
 
 /* ---------- lyrics pane ---------- */
 .lyrics-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.lyrics-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0; }
+.lyrics-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 0; }
 .lyric-row { display: grid; grid-template-columns: 40px minmax(90px, auto) 1fr; align-items: baseline; gap: 12px; width: 100%; padding: 6px 18px; border: 0; border-left: 2px solid transparent; background: none; text-align: left; }
 .lyric-row:hover { background: var(--surface-1); }
 .lyric-row.cur { background: color-mix(in srgb, var(--blue) 8%, transparent); border-left-color: var(--blue); }
@@ -1231,8 +1147,8 @@ textarea:focus-visible,
 .mixer-panel .mixer-body { border: 0; padding: 0; }
 
 /* ---------- shortcut help ---------- */
-.help-sheet { width: min(560px, calc(100vw - var(--rail-w))); max-height: min(560px, calc(100vh - var(--tb-h) - var(--sb-h))); display: flex; flex-direction: column; background: var(--panel-bg); border: 1px solid var(--hairline-2); border-radius: var(--r-md); overflow: hidden; animation: panel-left-in 0.22s var(--ease-out) both; }
-.help-groups { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.help-sheet { width: min(560px, calc(100vw - var(--rail-w))); max-height: min(560px, calc(100vh - var(--tb-h) - var(--sb-h))); display: flex; flex-direction: column; background: var(--panel-bg); border: 1px solid var(--hairline-2); border-radius: var(--r-md); overflow: hidden; animation: modal-in 0.24s var(--ease-out) both; }
+.help-groups { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 16px 18px; display: flex; flex-direction: column; gap: 14px; }
 .help-group { display: flex; flex-direction: column; gap: 2px; }
 .help-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 4px 0; }
 .help-label { font-size: 12px; color: var(--text-2); }
@@ -1243,7 +1159,7 @@ textarea:focus-visible,
   .timeline-dock { margin: 0 12px 6px; }
 }
 @media (max-width: 640px) {
-  .chart-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .chart-row { gap: 10px; margin-bottom: 10px; }
   .sb-pos, .sb-loop-tag { display: none; }
   .sb-follow span { display: none; }
   .sb-follow { padding: 0 5px; }
@@ -1314,7 +1230,7 @@ textarea:focus-visible,
 .insp-diagram { display: flex; align-items: center; justify-content: center; min-height: 56px; padding: 4px 0 2px; }
 .insp-cd .cd, .insp-cd .pkb, .insp-cd.pkb { width: 104px; height: auto; display: block; }
 .insp-cd .pkb, .insp-cd.pkb { width: 176px; }
-.insp-chord-name { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; color: var(--blue-hi); animation: chord-in 0.25s var(--ease-out) both; }
+.insp-chord-name { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; color: var(--blue-hi); }
 
 /* ---------- real analysis panel ---------- */
 .ana-warn { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--orange); }
@@ -1419,7 +1335,7 @@ textarea:focus-visible,
 .wb .now-cd, .wb .now-cd .cd, .wb .now-cd .pkb, .wb .now-cd.pkb { width: 42px; }
 .wb .now-cd .pkb, .wb .now-cd.pkb { width: 88px; }
 .wb .timeline-dock { --timeline-h: 108px; margin-bottom: 4px; }
-.wb .sb-scroll { height: 80px; }
+.wb .sb-scroll { height: 80px; overscroll-behavior-x: contain; }
 .wb .player-controls { max-height: 168px; overflow-y: auto; }
 .wb .pc-grid { gap: 5px; }
 .wb .pc-card { padding: 5px 8px 6px; gap: 3px; }
@@ -1433,17 +1349,14 @@ textarea:focus-visible,
 .wb .bar-body > .bar-cd .cd, .wb .bar-body > .bar-cd.cd,
 .wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 1.3), 52cqw); }
 .wb .bar-body > .bar-cd .pkb, .wb .bar-body > .bar-cd.pkb { width: min(calc(var(--cd-size, 64px) * 2.35), 48cqw); }
-.wb .bar-beats i.on { transform: scaleY(1.9); }
 
 /* ---------- chord changes are a plain highlight swap ----------
    No fades, pops, sweeps or pulses on the cards: anything that animates on
    the change reads as late against the beat. The highlight lands on the
-   frame the beat lands on and then holds still. */
-.wb .bar-card.cur, .wb .bar-card.cur::after, .wb .cell.hot .chord, .wb .now-chord, .wb .chord.now-nashville-only,
-.wb .insp-chord-name, .wb .now-cd, .wb .insp-cd, .wb .bar-cd .cd-active, .wb .bar-cd .pkb.cd-active { animation: none; }
+   frame the beat lands on and then holds still. (The former pop / glow /
+   underline / flash animations were removed from the card rules above.) */
 .wb .cell.hot .chord { transition: none; }
-.wb .cell.hot::after, .wb .bar-chord-flash { display: none; }
-.wb .bar-beats i.on { transform: none; }
+.wb .bar-chord-flash { display: none; }
 
 /* ---------- every bar card is the same size ---------- */
 .wb .bar-card { height: 236px; }
@@ -1460,3 +1373,44 @@ textarea:focus-visible,
 }
 /* narrow cards have no room for two diagrams */
 @container (max-width: 210px) { .wb .bar-card.multi .bar-cd { display: none; } }
+
+/* ---------- multi-bar held chords, header pills, timeline key/tempo marks ---------- */
+.bar-span {
+  flex: none; padding: 1px 6px; border-radius: 99px; font-size: 9.5px; font-weight: 600;
+  line-height: 14px; letter-spacing: 0.01em; color: var(--text-2);
+  background: var(--surface-3); border: 1px solid var(--hairline);
+}
+.bar-card.long-block .chord { font-size: calc(clamp(22px, 11cqw, 42px) * var(--chord-scale, 1)); }
+.bar-card.long-block .bar-cells { gap: 12px; }
+.bar-card.long-block .bar-hold { display: flex; gap: 4px; justify-content: flex-end; margin-top: 5px; }
+.bar-hold { display: none; }
+.bar-hold i { width: 4px; height: 4px; border-radius: 50%; background: var(--text-3); opacity: 0.45; }
+.bar-hold i:nth-child(2) { opacity: 0.28; }
+.bar-hold i:nth-child(3) { opacity: 0.14; }
+.pill-tag.pill-change {
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent);
+  border-color: color-mix(in srgb, var(--orange) 32%, transparent);
+}
+.sb-key {
+  position: absolute; bottom: 15px; height: 8px; border-radius: 3px; z-index: 1; pointer-events: auto;
+  background: color-mix(in srgb, var(--blue) 22%, transparent); overflow: hidden;
+}
+.sb-key.change { border-left: 2px solid color-mix(in srgb, var(--orange) 85%, transparent); background: color-mix(in srgb, var(--orange) 20%, transparent); }
+.sb-key span {
+  position: absolute; right: 3px; top: 0; bottom: 0; display: flex; align-items: center;
+  font-size: 7.5px; font-weight: 600; letter-spacing: 0.01em; color: var(--text-2); white-space: nowrap;
+}
+.sb-tempo {
+  position: absolute; top: 0; bottom: 16px; width: 0; z-index: 4; pointer-events: none;
+  border-left: 1px dashed color-mix(in srgb, var(--orange) 70%, transparent);
+}
+.sb-tempo i {
+  position: absolute; left: -3px; top: 0; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--orange);
+}
+.sb-tempo span {
+  position: absolute; left: 0; bottom: -14px; transform: translateX(-50%);
+  padding: 0 3px; border-radius: 3px; background: var(--surface-2);
+  font-family: var(--mono); font-size: 8px; line-height: 11px; color: var(--orange); white-space: nowrap;
+}

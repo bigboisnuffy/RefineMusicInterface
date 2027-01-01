@@ -6,7 +6,7 @@ import type { SongAnalysis } from "./analysis";
    reload: the track list and analysis results in `tracks`, the audio bytes in
    `audio`, and what the player was doing last time in `practice`. */
 
-export type TrackSource = "file" | "link";
+export type TrackSource = "file" | "link" | "folder";
 export type TrackState = "queued" | "analysing" | "ready" | "error";
 
 // An interface (not a type alias) so Dexie can treat `id` as the generated key.
@@ -17,6 +17,12 @@ export interface Track {
   /** Key as the library shows it: "G major", or "Detecting" until analysis reports one. */
   key: string;
   bpm: number;
+  /** Time signature as shown in the library ("4/4", "3/4", "6/8"). */
+  timeSignature?: string;
+  /** Key changes when the song modulates, e.g. "G major → E minor" (indexed in Dexie). */
+  keyChanges?: string[];
+  /** Tempo changes when the tempo shifts, e.g. ["120", "128"]. */
+  tempoChanges?: string[];
   /** Song length in seconds; 0 until the analysis has run. */
   duration: number;
   /** Analysis progress, 0–100. */
@@ -69,6 +75,12 @@ class PracticeRoomDB extends Dexie {
       tracks: "++id, createdAt, state",
       audio: "id",
     });
+    // Version 2: index the server job (batch/server-backed songs adopt their job)
+    // and keep the extended song metadata indexed in the library.
+    this.version(2).stores({
+      tracks: "++id, createdAt, state, jobId, key",
+      audio: "id",
+    });
     this.on("populate", () => {
       void this.tracks.add({
         id: 1,
@@ -76,6 +88,7 @@ class PracticeRoomDB extends Dexie {
         artist: "Demo track",
         key: "G major",
         bpm: 96,
+        timeSignature: "4/4",
         duration: 0,
         progress: 100,
         state: "ready",
@@ -123,6 +136,35 @@ export async function addTracks(items: PendingSong[]): Promise<number[]> {
     return out;
   });
   return ids;
+}
+
+/** Add songs that already have a server job (batch folder processing on the
+    server machine): no audio blob is stored up front — the importer adopts the
+    job by id and playback caches the source on first load. */
+export async function addServerTracks(items: { title: string; audioName: string; jobId: string }[]): Promise<number[]> {
+  const now = Date.now();
+  return db.transaction("rw", db.tracks, async () => {
+    const out: number[] = [];
+    for (const it of items) {
+      const id = await db.tracks.add({
+        title: it.title.trim() || "Untitled",
+        artist: "Imported",
+        key: "Detecting",
+        bpm: 0,
+        duration: 0,
+        progress: 0,
+        state: "queued",
+        source: "folder",
+        practised: "never",
+        audioName: it.audioName,
+        jobId: it.jobId,
+        createdAt: now + out.length,
+        updatedAt: now,
+      });
+      out.push(id);
+    }
+    return out;
+  });
 }
 
 /** Remove a song, its audio and analysis. */

@@ -20,7 +20,7 @@ const BLACK_PC = new Set([1, 3, 6, 8, 10]);
    and — once the Basic Pitch step has run — the actually detected notes are
    drawn on top as solid blocks, so you can see at a glance where the
    transcription agrees with the chart. */
-export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, notes, noteShift = 0, beatTimes }: {
+export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, notes, noteShift = 0, beatTimes, beatsPerBar = 4, notesEngine }: {
   events: RollEvent[];
   disp: (name: string) => string;
   pos: number;
@@ -28,12 +28,17 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, n
   bpm: number;
   onSeekBeat: (beat: number) => void;
   follow: boolean;
-  /** Basic Pitch transcription (song seconds); shifted by `noteShift` semitones to match the chart view. */
+  /** Transcribed notes (song seconds); shifted by `noteShift` semitones to match the chart view. */
   notes?: NoteEvent[] | null;
   noteShift?: number;
   /** Detected beat times (song seconds per beat) — maps note times onto the beat grid. */
   beatTimes?: number[] | null;
+  /** Beats per bar from the detected meter (default 4). */
+  beatsPerBar?: number;
+  /** Which transcription engine produced the notes (Basic Pitch / built-in). */
+  notesEngine?: string | null;
 }) {
+  const bpb = Math.max(1, Math.round(beatsPerBar));
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   const scrubbing = useRef(false);
@@ -79,8 +84,8 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, n
       <div className="roll-note">
         <Icon name="info" size={12} />
         {realNotes.length
-          ? "Green blocks are the notes Basic Pitch heard in the audio; faint blocks are the chord tones from the chart."
-          : "Chord tones from the chart — run the Notes step (Basic Pitch) in Analysis to overlay the performed notes."}
+          ? `Green blocks are the transcribed notes${notesEngine ? ` (${notesEngine})` : ""}; faint blocks are the chord tones from the chart.`
+          : "Chord tones from the chart — run the Notes step in Analysis to overlay the transcribed notes."}
       </div>
       <div className="roll-scroll" ref={scrollRef}>
         <div className="roll-inner" style={{ width: innerW, height: innerH }}
@@ -116,14 +121,14 @@ export function PianoRoll({ events, disp, pos, total, bpm, onSeekBeat, follow, n
 
           {/* bar ruler */}
           <div className="roll-ruler">
-            {Array.from({ length: Math.ceil(total / 4) }, (_, b) => (
-              <span key={b} className="roll-barno" style={{ left: xOf(b * 4) }}>{b + 1}</span>
+            {Array.from({ length: Math.ceil(total / bpb) }, (_, b) => (
+              <span key={b} className="roll-barno" style={{ left: xOf(b * bpb) }}>{b + 1}</span>
             ))}
           </div>
 
           {/* beat grid lines (faint) + bar lines (strong) */}
           {Array.from({ length: Math.ceil(total) }, (_, b) => (
-            <i key={b} className={`roll-gridbeat ${b % 4 === 0 ? "bar" : ""}`} style={{ left: xOf(b) }} />
+            <i key={b} className={`roll-gridbeat ${b % bpb === 0 ? "bar" : ""}`} style={{ left: xOf(b) }} />
           ))}
 
           {/* chord tone guide blocks (faint harmonic bed) */}
@@ -196,7 +201,7 @@ export function LyricsPane({ bars, curBar, lyricsReady, onSeekBar }: {
           <button type="button" key={i} className={`lyric-row ${i === curBar ? "cur" : ""}`}
             onClick={() => onSeekBar(i)}>
             <span className="lyric-bar">{String(i + 1).padStart(2, "0")}</span>
-            <span className="lyric-chords">{b.cells.map((c) => c.name).join("  /  ")}</span>
+            <span className="lyric-chords">{b.cells.filter((c) => !c.hold).map((c) => c.name).join("  /  ")}</span>
             <span className="lyric-text">{b.lyric ?? ""}</span>
           </button>
         ))}

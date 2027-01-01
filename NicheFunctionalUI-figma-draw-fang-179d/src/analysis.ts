@@ -1,4 +1,4 @@
-import type { Bar } from "./song";
+import type { Bar, Cell } from "./song";
 import { chordTones, pcOf } from "./theory";
 
 /* Client for the local analysis server (analysis/server.py).
@@ -7,14 +7,13 @@ import { chordTones, pcOf } from "./theory";
 export type RealStepId = "demucs" | "beats" | "chords" | "key" | "notes";
 export const REAL_STEPS: { id: RealStepId; label: string; tool: string; optional?: boolean; hint: string }[] = [
   { id: "demucs", label: "Split stems", tool: "Demucs", optional: true, hint: "Isolate drums, bass, other and vocals into separate tracks. Slowest step — run it only when you want the mixer stems." },
-  { id: "beats", label: "Beats & tempo", tool: "Beat This!", hint: "Find the beat grid, downbeats and tempo so the chart lines up with the audio." },
-  { id: "chords", label: "Chords", tool: "lv-chordia", hint: "Label which chord is playing at each moment of the song." },
-  { id: "key", label: "Key", tool: "Chroma profiles", hint: "Estimate the song's key and mode from its pitch content." },
-  { id: "notes", label: "Notes", tool: "Basic Pitch", optional: true, hint: "Transcribe the performed notes — verifies the detected chords and feeds the piano roll." },
+  { id: "beats", label: "Beats, tempo & meter", tool: "Beat This!", hint: "Find the beat grid, downbeats, tempo changes and time signature so the chart lines up with the audio." },
+  { id: "chords", label: "Chords", tool: "lv-chordia + notes", hint: "Label which chord is playing at each moment — then cross-check with the detected notes and drop spurious segments." },
+  { id: "key", label: "Key & modulations", tool: "S-KEY (ChromaNet)", hint: "Estimate the song's key, mode and any key changes from its chroma content." },
+  { id: "notes", label: "Notes", tool: "Basic Pitch", hint: "Transcribe the performed notes — verifies and amends the detected chords and feeds the piano roll." },
 ];
 
-/** `unavailable` = the server lacks the step's package (basic-pitch, Demucs);
-    `cancelled` = the job was stopped while this step was pending. */
+/** `unavailable` = the server lacks the step's package; `cancelled` = the job was stopped while this step was pending. */
 export type StepState = "queued" | "running" | "done" | "failed" | "cancelled" | "unavailable";
 export type StepInfo = { state: StepState; pct?: number; seconds?: number; peakRamGb?: number; error?: string };
 export type JobState = "queued" | "running" | "done" | "error" | "cancelled";
@@ -27,8 +26,26 @@ export type JobView = {
   audioName?: string;
 };
 
-/** One note from the Basic Pitch transcription step. */
+/** One transcribed note event (seconds). */
 export type NoteEvent = { pitch: number; start: number; end: number; amp: number };
+
+export type TimeSignature = { numerator: number; denominator: number; beatsPerBar: number };
+export type TimeSignatureChange = TimeSignature & { time: number; beat: number };
+export type TempoChange = { time: number; beat: number; bpm: number };
+export type KeyChange = {
+  start: number; end: number;
+  startBeat?: number; endBeat?: number;
+  key: string; mode: "major" | "minor"; confidence: number;
+};
+export type KeyInfo = { key: string; mode: string; confidence: number; engine?: string };
+/** One cleaned chord segment from the analysis server (times in song seconds, Harte chord label). */
+export type ChordSegment = {
+  start: number; end: number; chord: string;
+  confidence?: number; amended?: boolean; original?: string;
+};
+/** A chord block on the beat timeline (beats, exact — may be fractional). */
+export type ChordBlock = { start: number; end: number; name: string };
+export type Verification = { notes_engine?: string; segments?: number; amended?: number; nc_filled?: number; removed?: number };
 
 export type SongAnalysis = {
   jobId: string;
@@ -38,11 +55,20 @@ export type SongAnalysis = {
   hasStems: boolean;
   bpm: number | null;
   beats: number[] | null; // song seconds per beat index
-  key: { key: string; mode: string; confidence: number } | null;
-  chords: { start: number; end: number; chord: string }[] | null;
-  notes: NoteEvent[] | null; // Basic Pitch transcription, when the step ran
+  key: KeyInfo | null;
+  /** Key regions covering the whole song; one entry when the key never changes. */
+  keyChanges: KeyChange[];
+  /** Detected tempo map; one entry for steady-tempo songs. */
+  tempoChanges: TempoChange[];
+  timeSignature: TimeSignature;
+  timeSignatureChanges: TimeSignatureChange[];
+  chords: ChordSegment[] | null; // cleaned (and notes-amended) server segments
+  notes: NoteEvent[] | null; // transcription, when the step ran
   bars: Bar[] | null;
+  beatsPerBar: number;
   totalBeats: number;
+  notesEngine?: string | null;
+  verification?: Verification | null;
 };
 
 export const fileUrl = (jobId: string, rel: string) => `/api/jobs/${jobId}/files/${rel}`;
@@ -65,6 +91,16 @@ export async function startJob(file: File, steps: RealStepId[]): Promise<JobView
   return r.json();
 }
 
+/** Queue every supported audio file in a local folder (a path on the server machine). */
+export async function startBatch(path: string, steps: RealStepId[]): Promise<{ count: number; jobs: JobView[] }> {
+  const r = await fetch("/api/jobs/batch", {
+    method: "POST",
+    body: new URLSearchParams({ path, steps: steps.join(",") }),
+  });
+  if (!r.ok) throw new Error(`server rejected the batch (${r.status}): ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
 export async function getJob(id: string): Promise<JobView> {
   const r = await fetch(`/api/jobs/${id}`);
   if (!r.ok) throw new Error(`job lookup failed (${r.status})`);
@@ -78,15 +114,28 @@ export async function addSteps(id: string, steps: RealStepId[]): Promise<JobView
   return r.json();
 }
 
+type RawChord = { start: number; end: number; chord: string; confidence?: number; amended?: boolean; original?: string };
+type RawBeats = {
+  beats: number[]; downbeats: number[]; tempo_bpm: number | null;
+  tempo_changes?: { time: number; beat?: number; bpm: number }[];
+  time_signature?: { numerator?: number; denominator?: number; beats_per_bar?: number };
+  time_signature_changes?: { time?: number; beat?: number; numerator?: number; denominator?: number; beats_per_bar?: number }[];
+};
+type RawKey = {
+  key: string; mode: string; confidence: number; engine?: string;
+  changes?: { start: number; end: number; key: string; mode?: string; confidence?: number }[];
+};
 type RawAnalysis = {
   stems?: Record<string, string>;
-  beats?: { beats: number[]; downbeats: number[]; tempo_bpm: number | null };
-  chords?: { start: number; end: number; chord: string }[];
-  key?: { key: string; mode: string; confidence: number };
+  beats?: RawBeats;
+  chords?: RawChord[];
+  key?: RawKey;
   notes?: NoteEvent[];
+  notes_engine?: string;
+  verification?: Verification;
 };
 
-/* BTC (Harte notation) -> the app's chord-name syntax. Unknown qualities fall
+/* Harte notation -> the app's chord-name syntax. Unknown qualities fall
    back to the plain root rather than producing an invalid chord. */
 const QUAL_MAP: Record<string, string> = {
   "": "", maj: "", M: "", major: "",
@@ -153,28 +202,265 @@ export function medianBeatGap(beats: number[] | null | undefined): number {
   return median(gaps);
 }
 
-/** Build a 4/4 chord chart from BTC segments + detected beat times. */
-export function buildBars(chords: { start: number; end: number; chord: string }[], beats: number[]): Bar[] {
-  const nBars = Math.max(1, Math.floor((beats.length - 1) / 4));
-  const chordAt = (sec: number) => {
-    const seg = chords.find((c) => sec >= c.start && sec < c.end);
-    return seg ? harteToApp(seg.chord) : "N.C.";
-  };
+/** First/last interval of a beat grid, used to extrapolate past either edge. */
+const edgeGap = (grid: number[], atEnd: boolean) => {
+  const i = atEnd ? grid.length - 1 : 1;
+  const g = atEnd ? grid[i] - grid[i - 1] : grid[i] - grid[i - 1];
+  return g > 1e-4 ? g : 0.5;
+};
+
+/** Song seconds at a (fractional) beat index over a detected beat grid. */
+export function secAtBeatGrid(b: number, grid: number[] | null | undefined, bpm = 120): number {
+  if (!grid || grid.length < 2) return (b * 60) / bpm;
+  if (b < 0) return grid[0] + b * edgeGap(grid, false);
+  const last = grid.length - 1;
+  if (b >= last) return grid[last] + (b - last) * edgeGap(grid, true);
+  const i = Math.floor(b);
+  const a = grid[i];
+  const c = grid[i + 1];
+  return a + (c - a) * (b - i);
+}
+
+/** Fractional beat index at a song second (inverse of secAtBeatGrid). Extrapolates
+    past the last detected beat with its last interval so a trailing chord or
+    note maps to a sensible beat instead of collapsing onto the last beat. */
+export function beatAtSecGrid(s: number, grid: number[] | null | undefined, bpm = 120): number {
+  if (!grid || grid.length < 2) return (s * bpm) / 60;
+  if (s <= grid[0]) return 0;
+  const last = grid.length - 1;
+  if (s >= grid[last]) return last + (s - grid[last]) / edgeGap(grid, true);
+  let lo = 0;
+  let hi = last;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (grid[mid] <= s) lo = mid; else hi = mid;
+  }
+  return lo + (s - grid[lo]) / Math.max(1e-6, grid[hi] - grid[lo]);
+}
+
+/* ---- time signature, tempo map, key regions ---- */
+
+const clampBpb = (n: number | undefined, fallback = 4) => {
+  const v = Math.round(Number(n));
+  return Number.isFinite(v) && v >= 2 && v <= 16 ? v : fallback;
+};
+
+function normalizeTimeSignature(raw: RawBeats | undefined): TimeSignature {
+  const ts = raw?.time_signature;
+  const numerator = clampBpb(ts?.numerator, 4);
+  const denominator = [2, 4, 8, 16].includes(Number(ts?.denominator)) ? Number(ts?.denominator) : 4;
+  const beatsPerBar = clampBpb(ts?.beats_per_bar, numerator);
+  return { numerator, denominator, beatsPerBar };
+}
+
+function normalizeTempoChanges(raw: RawBeats | undefined, beats: number[] | null, bpm: number | null): TempoChange[] {
+  const grid = beats && beats.length > 1 ? beats : null;
+  const baseBpm = bpm ?? (grid ? 60 / medianBeatGap(grid) : 120);
+  const list = raw?.tempo_changes ?? [];
+  const out: TempoChange[] = [];
+  for (const c of list) {
+    const t = Number(c.time);
+    const b = Number(c.bpm);
+    if (!Number.isFinite(t) || !Number.isFinite(b) || b <= 0) continue;
+    let beat = grid ? beatAtSecGrid(t, grid, baseBpm) : Number(c.beat);
+    if (!Number.isFinite(beat)) beat = 0;
+    const item: TempoChange = { time: t, beat: Math.max(0, beat), bpm: b };
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.bpm - b) < 0.5 && Math.abs(prev.beat - beat) < 0.5) continue;
+    out.push(item);
+  }
+  if (!out.length) return [{ time: grid?.[0] ?? 0, beat: 0, bpm: Math.round(baseBpm * 10) / 10 }];
+  out.sort((a, b) => a.beat - b.beat);
+  // Always cover beat 0, so lookups before the first change have an answer.
+  if (out[0].beat > 0.01) out.unshift({ time: grid?.[0] ?? 0, beat: 0, bpm: out[0].bpm });
+  return out;
+}
+
+const normMode = (m: string | undefined): "major" | "minor" => (String(m).toLowerCase().startsWith("min") ? "minor" : "major");
+
+function normalizeKeyChanges(rawKey: RawKey | undefined, beats: number[] | null, bpm: number | null, totalBeats: number, duration: number): KeyChange[] {
+  if (!rawKey) return [];
+  const grid = beats && beats.length > 1 ? beats : null;
+  const baseBpm = bpm ?? 120;
+  const beatAt = (s: number) => (grid ? beatAtSecGrid(s, grid, baseBpm) : (s * baseBpm) / 60);
+  const raw = (rawKey.changes ?? [])
+    .filter((c) => c && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start && c.key)
+    .map((c) => ({
+      start: Math.max(0, c.start),
+      end: Math.max(0, c.end),
+      key: String(c.key).trim(),
+      mode: normMode(c.mode ?? rawKey.mode),
+      confidence: Number.isFinite(c.confidence) ? Number(c.confidence) : 0,
+    }))
+    .sort((a, b) => a.start - b.start);
+  if (!raw.length) {
+    return [{ start: 0, end: Math.max(1, duration || grid?.[grid.length - 1] || 1), startBeat: 0, endBeat: totalBeats, key: rawKey.key, mode: normMode(rawKey.mode), confidence: rawKey.confidence ?? 0 }];
+  }
+  const merged: typeof raw = [];
+  for (const seg of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.key === seg.key && prev.mode === seg.mode && seg.start - prev.end < 1.5) {
+      prev.end = Math.max(prev.end, seg.end);
+      prev.confidence = Math.max(prev.confidence, seg.confidence);
+    } else if (prev && seg.start < prev.end) {
+      merged.push({ ...seg, start: prev.end });
+    } else {
+      merged.push({ ...seg });
+    }
+  }
+  const out: KeyChange[] = merged.map((seg, i) => {
+    const startBeat = i === 0 ? 0 : Math.max(0, beatAt(seg.start));
+    const endBeat = i === merged.length - 1 ? totalBeats : Math.min(totalBeats, Math.max(startBeat, beatAt(seg.end)));
+    return { ...seg, startBeat, endBeat: Math.max(startBeat, endBeat) };
+  });
+  // Guarantee a region at beat 0.
+  if (!out.length || (out[0].startBeat ?? 0) > 0.01) {
+    out.unshift({ start: 0, end: out[0]?.start ?? 1, startBeat: 0, endBeat: out[0]?.startBeat ?? totalBeats, key: rawKey.key, mode: normMode(rawKey.mode), confidence: rawKey.confidence ?? 0 });
+  }
+  return out;
+}
+
+/* ---- chord blocks and bars ---- */
+
+const EPS = 1e-4;
+const isNC = (name: string) => name === "N.C." || name === "N" || name === "";
+
+/** Convert cleaned server chord segments (seconds, Harte labels) into exact
+    chord blocks on the beat timeline. Adjacent identical chords merge, short
+    gaps are held over rather than becoming false N.C., and spurious short
+    N.C. segments are absorbed by their neighbours. */
+export function buildChordBlocks(
+  chords: ChordSegment[] | null | undefined,
+  beats: number[] | null | undefined,
+  bpm: number | null | undefined,
+  totalBeats: number,
+): ChordBlock[] {
+  if (!chords?.length || totalBeats <= 0) return [];
+  const bpmF = bpm ?? 120;
+  const mapped = chords
+    .map((c) => {
+      const a = beats && beats.length > 1 ? beatAtSecGrid(c.start, beats, bpmF) : (c.start * bpmF) / 60;
+      const b = beats && beats.length > 1 ? beatAtSecGrid(c.end, beats, bpmF) : (c.end * bpmF) / 60;
+      const name = harteToApp(c.chord);
+      return { start: Math.max(0, a), end: Math.min(totalBeats, b), name };
+    })
+    .filter((c) => c.end - c.start > EPS)
+    .sort((a, b) => a.start - b.start);
+  if (!mapped.length) return [];
+
+  const raw: ChordBlock[] = [];
+  let cursor = 0;
+  for (const seg of mapped) {
+    let s = seg.start;
+    const e = seg.end;
+    if (e <= cursor + EPS) continue;
+    if (s > cursor + EPS) {
+      const prev = raw[raw.length - 1];
+      if (prev) prev.end = s; // hold the previous chord through a short gap
+      else raw.push({ start: 0, end: s, name: "N.C." });
+    }
+    if (s < cursor) s = cursor;
+    const prev = raw[raw.length - 1];
+    if (prev && prev.name === seg.name && Math.abs(prev.end - s) < 0.05) {
+      prev.end = e;
+    } else {
+      raw.push({ start: s, end: e, name: seg.name });
+    }
+    cursor = e;
+  }
+  if (cursor < totalBeats - EPS) {
+    const last = raw[raw.length - 1];
+    if (last) last.end = totalBeats; // trailing chord holds to the end
+  }
+
+  // Clean-up pass: merge equal neighbours, absorb tiny segments and spurious
+  // N.C. stretches when the song really has chords.
+  const hasChords = raw.some((b) => !isNC(b.name));
+  const cleaned: ChordBlock[] = [];
+  for (const blk of raw) {
+    const dur = blk.end - blk.start;
+    const prev = cleaned[cleaned.length - 1];
+    if (dur < 0.12 && prev) { prev.end = blk.end; continue; } // micro-segment
+    if (prev && prev.name === blk.name) { prev.end = blk.end; continue; }
+    cleaned.push({ ...blk });
+  }
+  // Short N.C. blocks are detector noise, never a real rest.
+  const out: ChordBlock[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const blk = cleaned[i];
+    const dur = blk.end - blk.start;
+    if (isNC(blk.name) && hasChords && dur < 2) {
+      const prev = out[out.length - 1];
+      const next = cleaned[i + 1];
+      if (prev) prev.end = blk.end;
+      else if (next) { next.start = blk.start; out.push({ ...next, start: 0 }); i++; }
+      else continue;
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (prev && prev.name === blk.name) prev.end = blk.end;
+    else out.push({ ...blk });
+  }
+  // Trim/merge boundaries cleanly and guarantee coverage from 0 to totalBeats.
+  if (!out.length) return [];
+  if (out[0].start > 0.01) out[0].start = 0;
+  for (let i = 1; i < out.length; i++) out[i].start = out[i - 1].end;
+  out[out.length - 1].end = totalBeats;
+  return out.filter((b) => b.end - b.start > EPS);
+}
+
+/** Number of bars needed to cover both the beat grid and every chord. */
+function barCountFor(beats: number[] | null, bpb: number, lastChordBeat: number): number {
+  const gridBars = beats && beats.length > 1 ? Math.ceil((beats.length - 1) / bpb) : 0;
+  const chordBars = lastChordBeat > 0 ? Math.ceil((lastChordBeat - 1e-3) / bpb) : 0;
+  return Math.max(1, gridBars, chordBars);
+}
+
+/** Build the chord chart from exact chord blocks. A chord that continues from
+    the previous bar produces a `hold` cell at beat 0, which the chart merges
+    into one long block; mid-bar changes keep their exact fractional beat. */
+export function buildBars(blocks: ChordBlock[], bpb: number, totalBeats: number): Bar[] {
+  const nBars = Math.max(1, Math.round(totalBeats / bpb));
   const bars: Bar[] = [];
   for (let i = 0; i < nBars; i++) {
-    const cells: { beat: number; name: string }[] = [];
-    for (let b = 0; b < 4; b++) {
-      const bi = i * 4 + b;
-      if (bi >= beats.length - 1) break;
-      const name = chordAt(beats[bi]);
-      const last = cells[cells.length - 1];
-      if (last && last.name === name) continue;
-      cells.push({ beat: b, name });
+    const b0 = i * bpb;
+    const b1 = b0 + bpb;
+    const cells: Cell[] = [];
+    for (const blk of blocks) {
+      if (blk.end <= b0 + EPS || blk.start >= b1 - EPS) continue;
+      const s = Math.max(blk.start, b0);
+      const local = Math.round((s - b0) * 1000) / 1000;
+      const hold = local <= EPS && blk.start < b0 - EPS;
+      cells.push(hold ? { beat: 0, name: blk.name, hold: true } : { beat: Math.max(0, local), name: blk.name });
     }
-    if (!cells.length) cells.push({ beat: 0, name: "N.C." });
+    cells.sort((a, b) => a.beat - b.beat);
+    if (!cells.length) {
+      const prev = bars[bars.length - 1]?.cells;
+      const lastName = prev?.[prev.length - 1]?.name;
+      cells.push(lastName ? { beat: 0, name: lastName, hold: true } : { beat: 0, name: "N.C." });
+    } else if (cells[0].beat > 0.001) {
+      const prev = bars[bars.length - 1]?.cells;
+      const lastName = prev?.[prev.length - 1]?.name;
+      cells.unshift(lastName ? { beat: 0, name: lastName, hold: true } : { beat: 0, name: "N.C." });
+    }
     bars.push({ cells });
   }
   return bars;
+}
+
+/** Flatten a bar chart into exact chord events on the global beat timeline.
+    Cells keep their fractional `beat`; the end of a cell is the next cell (in
+    the same bar or the next bar) or the end of the song. */
+export function barsToEvents(bars: Bar[], bpb: number, totalBeats: number) {
+  const list: { start: number; end: number; name: string; bar: number; cell: number }[] = [];
+  bars.forEach((b, bi) => b.cells.forEach((c) => list.push({
+    start: bi * bpb + c.beat, end: 0, name: c.name, bar: bi, cell: 0,
+  })));
+  // Keep cell indices stable even when cells were held or sorted.
+  let k = 0;
+  bars.forEach((b, bi) => b.cells.forEach((c, ci) => { list[k].cell = ci; k++; }));
+  for (let i = 0; i < list.length; i++) list[i].end = i + 1 < list.length ? list[i + 1].start : totalBeats;
+  return list.filter((e) => e.end > e.start + EPS);
 }
 
 /** Fetch and assemble everything the player needs from a finished job. */
@@ -190,7 +476,7 @@ export async function loadResults(job: JobView): Promise<SongAnalysis> {
     if (rel) stemUrls[s] = fileUrl(job.id, `out/${rel}`);
   }
 
-  let rawBeats = raw.beats?.beats ?? null;
+  const rawBeats = raw.beats?.beats ?? null;
   // The repaired grid is what the chart and the playhead both use.
   let beats = rawBeats ? cleanBeats(rawBeats) : null;
   // Align bar 1 to the first detected downbeat: beats before it are pickup or
@@ -210,7 +496,42 @@ export async function loadResults(job: JobView): Promise<SongAnalysis> {
   // Tempo fallback: if the tracker didn't report a BPM, derive it from the
   // cleaned grid so the UI never shows a blank tempo.
   const gap = medianBeatGap(beats);
-  const bpm = raw.beats?.tempo_bpm ?? (gap > 0 ? Math.round(60 / gap) : null);
+  const rawBpm = raw.beats?.tempo_bpm ?? (gap > 0 ? Math.round(60 / gap) : null);
+  const timeSignature = normalizeTimeSignature(raw.beats);
+  const bpb = timeSignature.beatsPerBar;
+  const bpmF = rawBpm ?? 120;
+
+  const beatAt = (s: number) => (beats && beats.length > 1 ? beatAtSecGrid(s, beats, bpmF) : (s * bpmF) / 60);
+  const chords = raw.chords?.length ? raw.chords : null;
+  const lastChordBeat = chords ? Math.max(0, ...chords.map((c) => beatAt(c.end))) : 0;
+  const nBars = barCountFor(beats, bpb, lastChordBeat);
+  const totalBeats = nBars * bpb;
+  const blocks = buildChordBlocks(chords, beats, rawBpm, totalBeats);
+  const bars = beats && chords?.length ? buildBars(blocks, bpb, totalBeats) : null;
+
+  const tempoChanges = normalizeTempoChanges(raw.beats, beats, rawBpm);
+  const bpm = rawBpm ?? Math.round(tempoChanges[0].bpm);
+  const lastBeatSec = beats?.length ? beats[beats.length - 1] : 0;
+  const lastChordSec = chords ? Math.max(0, ...chords.map((c) => c.end)) : 0;
+  const duration = Math.max(lastBeatSec, lastChordSec);
+  const keyInfo: KeyInfo | null = raw.key?.key
+    ? { key: raw.key.key, mode: raw.key.mode, confidence: raw.key.confidence ?? 0, engine: raw.key.engine }
+    : null;
+  const keyChanges = normalizeKeyChanges(raw.key, beats, rawBpm, totalBeats, duration);
+  const tsChanges = (raw.beats?.time_signature_changes ?? [])
+    .filter((c) => c && Number.isFinite(Number(c.time ?? c.beat)))
+    .map((c) => {
+      // Map from seconds through the aligned grid when possible, so a trimmed
+      // pickup doesn't shift meter-change markers.
+      const beat = Number.isFinite(Number(c.time)) && beats && beats.length > 1
+        ? beatAt(Number(c.time))
+        : Number.isFinite(Number(c.beat)) ? Number(c.beat) : 0;
+      const numerator = clampBpb(c.numerator, timeSignature.numerator);
+      const denominator = [2, 4, 8, 16].includes(Number(c.denominator)) ? Number(c.denominator) : timeSignature.denominator;
+      return { time: Number(c.time ?? 0), beat, numerator, denominator, beatsPerBar: clampBpb(c.beats_per_bar, numerator) };
+    })
+    .sort((a, b) => a.beat - b.beat);
+
   return {
     jobId: job.id,
     audioName: job.audioName ?? "audio",
@@ -219,42 +540,56 @@ export async function loadResults(job: JobView): Promise<SongAnalysis> {
     hasStems: Object.keys(stemUrls).length > 0,
     bpm,
     beats,
-    key: raw.key ?? null,
-    chords: raw.chords ?? null,
+    key: keyInfo,
+    keyChanges,
+    tempoChanges,
+    timeSignature,
+    timeSignatureChanges: tsChanges,
+    chords,
     notes: raw.notes?.length ? raw.notes : null,
-    bars: beats && raw.chords ? buildBars(raw.chords, beats) : null,
-    totalBeats: beats ? beats.length : 0,
+    bars,
+    beatsPerBar: bpb,
+    totalBeats,
+    notesEngine: raw.notes_engine ?? null,
+    verification: raw.verification ?? null,
   };
 }
 
+/** Key region active at a beat (falls back to the global key). */
+export function keyAtBeat(analysis: SongAnalysis | null | undefined, beat: number): KeyInfo | null {
+  if (!analysis) return null;
+  const regions = analysis.keyChanges;
+  if (regions.length > 1) {
+    const hit = regions.find((r) => (r.startBeat ?? 0) <= beat + 1e-6 && (r.endBeat ?? Infinity) > beat - 1e-6)
+      ?? regions[regions.length - 1];
+    if (hit) return { key: hit.key, mode: hit.mode, confidence: hit.confidence, engine: analysis.key?.engine };
+  }
+  return analysis.key;
+}
+
+/** Tempo (BPM) active at a beat according to the detected tempo map. */
+export function bpmAtBeat(analysis: SongAnalysis | null | undefined, beat: number, fallback: number): number {
+  const list = analysis?.tempoChanges;
+  if (!list?.length) return analysis?.bpm ?? fallback;
+  let bpm = list[0].bpm;
+  for (const c of list) {
+    if (c.beat <= beat + 1e-6) bpm = c.bpm;
+    else break;
+  }
+  return Math.round(bpm);
+}
+
+/** Display label for a key region, e.g. "G major". */
+export const keyLabel = (k: { key: string; mode: string } | null | undefined) => (k ? `${k.key} ${k.mode}` : "");
+
+/** Format a time signature as "4/4", "6/8", "3/4"… */
+export const timeSignatureLabel = (ts: TimeSignature) => `${ts.numerator}/${ts.denominator}`;
+
 /* ---- beat-grid ↔ seconds helpers (shared by piano roll & chord verify) ---- */
 
-/** Song seconds at a (fractional) beat index over a detected beat grid. */
-export function secAtBeatGrid(b: number, grid: number[] | null | undefined, bpm = 120): number {
-  if (!grid || grid.length < 2) return (b * 60) / bpm;
-  const i = Math.min(grid.length - 1, Math.max(0, Math.floor(b)));
-  const a = grid[i];
-  const c = grid[Math.min(i + 1, grid.length - 1)];
-  return a + (c - a) * Math.min(1, Math.max(0, b - i));
-}
-
-/** Fractional beat index at a song second (inverse of secAtBeatGrid). */
-export function beatAtSecGrid(s: number, grid: number[] | null | undefined, bpm = 120): number {
-  if (!grid || grid.length < 2) return (s * bpm) / 60;
-  if (s <= grid[0]) return 0;
-  if (s >= grid[grid.length - 1]) return grid.length - 1;
-  let lo = 0;
-  let hi = grid.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (grid[mid] <= s) lo = mid; else hi = mid;
-  }
-  return lo + (s - grid[lo]) / Math.max(1e-6, grid[hi] - grid[lo]);
-}
-
 /** Fraction (0–1) of a chord's pitch classes heard in [t0, t1) by the
-    Basic Pitch transcription — the chord-verification score shown in the
-    chord chart. Returns null when there is nothing to compare. */
+    transcription — the chord-verification score shown in the chord chart.
+    Returns null when there is nothing to compare. */
 export function chordMatch(notes: NoteEvent[] | null | undefined, chordName: string, t0: number, t1: number): number | null {
   if (!notes?.length || t1 <= t0) return null;
   const pcs = chordTones(chordName);

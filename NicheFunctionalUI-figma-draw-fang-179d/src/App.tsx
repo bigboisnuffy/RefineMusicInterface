@@ -3,8 +3,9 @@ import Project, { type Start } from "./Project";
 import { Home, ImportSheet, Library, Settings } from "./Screens";
 import { Icon, Segmented } from "./ui";
 import { prefersReducedMotion, SETTINGS_EVENT } from "./settings";
-import { addTracks, db, removeTrack, useLibrary, type PendingSong, type Track } from "./db";
-import { analyseTrack, cancelTrack, initImporter, useServerInfo } from "./importer";
+import { addServerTracks, addTracks, db, removeTrack, useLibrary, type PendingSong, type Track } from "./db";
+import { analyseTrack, cancelTrack, initImporter, QUICK_STEPS, useServerInfo } from "./importer";
+import { startBatch } from "./analysis";
 import "./import.css";
 
 type Screen = "home" | "library" | "settings";
@@ -51,6 +52,26 @@ export default function App() {
     // Back from a freshly added song lands on the library, as its button says.
     setScreen("library");
     setOpen({ id: first.id, track: { ...first, openedAt: Date.now() }, from: "library" });
+  }, []);
+
+  // Batch folder processing: the server queues a job for every supported audio
+  // file in the folder (recursively); each job becomes a library row that
+  // adopts its job when the importer picks it up.
+  const addBatch = useCallback(async (path: string) => {
+    const res = await startBatch(path, QUICK_STEPS);
+    const jobs = res.jobs ?? [];
+    if (!jobs.length) throw new Error("No supported audio files (MP3, WAV, FLAC, OGG, M4A) were found in that folder.");
+    const items = jobs.map((j) => {
+      const name = j.audioName || "audio";
+      return {
+        title: name.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " "),
+        audioName: name,
+        jobId: j.id,
+      };
+    });
+    const ids = await addServerTracks(items);
+    ids.forEach((id) => void analyseTrack(id));
+    setScreen("library");
   }, []);
 
   const openTrack = useCallback((t: Track, from: Origin, start?: Start) => {
@@ -105,7 +126,7 @@ export default function App() {
           </div>
         </div>
       )}
-      {adding && <ImportSheet onClose={() => setAdding(false)} onAdd={add} />}
+      {adding && <ImportSheet onClose={() => setAdding(false)} onAdd={add} onAddBatch={addBatch} />}
     </div>
   );
 }

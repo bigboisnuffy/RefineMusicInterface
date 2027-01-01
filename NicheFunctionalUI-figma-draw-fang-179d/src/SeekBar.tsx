@@ -4,11 +4,15 @@ import { clamp, fmt, type NamedLoop } from "./workbench";
 import { Icon } from "./ui";
 
 export type ChordMark = { beat: number; name: string };
+export type KeyMark = { startBeat: number; endBeat: number; label: string };
+export type TempoMark = { beat: number; bpm: number };
 
 type Props = {
   bars: number;
   total: number; // beats
   pos: number; // beats
+  /** Beats in a bar from the detected meter (default 4 — the demo is 4/4). */
+  beatsPerBar?: number;
   loop: { a: number; b: number } | null;
   loopOn: boolean;
   named: NamedLoop[];
@@ -19,6 +23,10 @@ type Props = {
   /** Peak amplitudes 0..1 across the song — only passed once real audio exists. */
   wave?: number[] | null;
   chordMarks: ChordMark[];
+  /** Key regions (key changes) drawn on the lane. */
+  keyMarks?: KeyMark[];
+  /** Tempo changes drawn on the lane. */
+  tempoMarks?: TempoMark[];
   bpm: number;
   follow: boolean;
   /** True while the transport is running — lets the playhead glide between beat renders. */
@@ -40,18 +48,18 @@ const FIT_PAD = 7; // breathing room so edge handles and the playhead dot never 
 const SNAP_STEPS = 4; // seek snaps to sixteenth notes (quarter-beat)
 
 // Deterministic shape for the demo backing when no audio buffer is decoded yet.
-const previewPeaks = (n: number, totalBeats: number, sections: Section[] | null): number[] => {
+const previewPeaks = (n: number, totalBeats: number, sections: Section[] | null, bpb = 4): number[] => {
   const out = new Array<number>(n);
   const beats = Math.max(1, totalBeats);
   for (let i = 0; i < n; i++) {
     const beat = ((i + 0.5) / n) * beats;
     const inBeat = beat - Math.floor(beat);
-    const barBeat = beat % 4;
+    const barBeat = beat % bpb;
     // Kick-like decay on every beat, accented downbeat, plus steady texture.
     let v = 0.2 + 0.4 * Math.exp(-inBeat * 3.2) + (barBeat < 0.5 ? 0.14 : 0);
     const noise = Math.abs(Math.sin(i * 12.9898 + Math.sin(i * 0.37) * 4.1) * 43758.5453) % 1;
     v *= 0.72 + noise * 0.46;
-    const sec = sections?.find((s) => beat >= s.start * 4 && beat < (s.start + s.len) * 4);
+    const sec = sections?.find((s) => beat >= s.start * bpb && beat < (s.start + s.len) * bpb);
     if (sec) {
       const nm = sec.name.toLowerCase();
       if (/intro|outro|ending/.test(nm)) v *= 0.62;
@@ -78,8 +86,9 @@ export default function SeekBar(p: Props) {
   getPosRef.current = p.getPos;
   const scrubRaf = useRef(0);
   const scrubPending = useRef<number | null>(null);
+  const bpb = p.beatsPerBar ?? 4;
   const innerW = p.total * ppb;
-  const pxPerBar = ppb * 4;
+  const pxPerBar = ppb * bpb;
   const maxBeat = Math.max(0, p.total - 0.01);
 
   // Whole song fits the track by default; zooming is opt-in.
@@ -108,7 +117,7 @@ export default function SeekBar(p: Props) {
     const r = inner.getBoundingClientRect();
     return clamp(((clientX - r.left) / ppb), 0, maxBeat);
   };
-  const barAt = (clientX: number) => clamp(Math.floor(beatAt(clientX) / 4), 0, Math.max(0, p.bars - 1));
+  const barAt = (clientX: number) => clamp(Math.floor(beatAt(clientX) / bpb), 0, Math.max(0, p.bars - 1));
   const snapBeat = (beat: number) => clamp(Math.round(beat * SNAP_STEPS) / SNAP_STEPS, 0, maxBeat);
 
   // Coalesce scrub seeks to one per frame so dragging stays smooth while playing.
@@ -131,8 +140,8 @@ export default function SeekBar(p: Props) {
   // ---- waveform: real decoded audio when available, beat-locked preview otherwise
   const usingRealWave = !!(p.wave && p.wave.length);
   const fallback = useMemo(
-    () => (usingRealWave ? null : previewPeaks(480, p.total, p.sectionsReady ? p.sections : null)),
-    [usingRealWave, p.total, p.sections, p.sectionsReady],
+    () => (usingRealWave ? null : previewPeaks(480, p.total, p.sectionsReady ? p.sections : null, bpb)),
+    [usingRealWave, p.total, p.sections, p.sectionsReady, bpb],
   );
   const peaks = usingRealWave ? p.wave! : fallback!;
   const waveCols = clamp(Math.round(innerW / 3), 48, 720);
@@ -204,7 +213,7 @@ export default function SeekBar(p: Props) {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
     const beat = beatAt(e.clientX);
-    const bar = Math.floor(beat / 4);
+    const bar = Math.floor(beat / bpb);
     const loop = e.shiftKey;
     dragRef.current = { startBar: bar, moved: false, loop };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -219,7 +228,7 @@ export default function SeekBar(p: Props) {
     if (!inner) return;
     const r = inner.getBoundingClientRect();
     const beat = clamp((e.clientX - r.left) / ppb, 0, maxBeat);
-    const bar = Math.floor(beat / 4);
+    const bar = Math.floor(beat / bpb);
     setHover({ beat });
 
     const d = dragRef.current;
@@ -253,12 +262,12 @@ export default function SeekBar(p: Props) {
   };
   const laneKey = (e: React.KeyboardEvent) => {
     let next: number | null = null;
-    const step = e.shiftKey ? 4 : 1;
+    const step = e.shiftKey ? bpb : 1;
     const at = clamp(getPosRef.current?.() ?? p.pos, 0, maxBeat);
     if (e.key === "ArrowLeft") next = at - step;
     else if (e.key === "ArrowRight") next = at + step;
-    else if (e.key === "PageDown") next = at - 4;
-    else if (e.key === "PageUp") next = at + 4;
+    else if (e.key === "PageDown") next = at - bpb;
+    else if (e.key === "PageUp") next = at + bpb;
     else if (e.key === "Home") next = 0;
     else if (e.key === "End") next = maxBeat;
     if (next === null) return;
@@ -272,18 +281,21 @@ export default function SeekBar(p: Props) {
     setPpb((v) => clamp(v * f, MIN_PPB, MAX_PPB));
   };
 
-  const loopL = p.loop ? p.loop.a * 4 * ppb : 0;
-  const loopR = p.loop ? (p.loop.b + 1) * 4 * ppb : 0;
+  const loopL = p.loop ? p.loop.a * bpb * ppb : 0;
+  const loopR = p.loop ? (p.loop.b + 1) * bpb * ppb : 0;
   const hoverX = hover ? clamp(hover.beat * ppb, 0, innerW) : 0;
   const hoverLabel = hover
-    ? `Bar ${Math.floor(hover.beat / 4) + 1} · Beat ${Math.floor(hover.beat % 4) + 1} · ${fmt((hover.beat * 60) / p.bpm)}`
+    ? `Bar ${Math.floor(hover.beat / bpb) + 1} · Beat ${Math.floor(hover.beat % bpb) + 1} · ${fmt((hover.beat * 60) / p.bpm)}`
     : "";
-  const curBar = clamp(Math.floor(p.pos / 4), 0, Math.max(0, p.bars - 1));
-  const curBeat = clamp(Math.floor(p.pos % 4) + 1, 1, 4);
+  const curBar = clamp(Math.floor(p.pos / bpb), 0, Math.max(0, p.bars - 1));
+  const curBeat = clamp(Math.floor(p.pos % bpb) + 1, 1, Math.round(bpb));
   const showBarNums = ppb >= 2.4;
-  const labelEvery = ppb >= 12 ? 1 : ppb >= 10 ? 2 : 4;
+  const labelEvery = pxPerBar >= 48 ? 1 : pxPerBar >= 40 ? 2 : 4;
   const showChordNames = ppb >= 11.5;
   const showBeatGrid = ppb >= 13;
+  const keyMarks = p.keyMarks ?? [];
+  const tempoMarks = p.tempoMarks ?? [];
+  const showKeyBands = keyMarks.length > 1;
 
   // Stagger chord-change labels across two rows so neighbours never collide.
   const chordRows: { x: number; name: string; row: number; end: boolean; on: boolean }[] = [];
@@ -317,7 +329,7 @@ export default function SeekBar(p: Props) {
               return (
                 <button key={s.name + s.start} type="button"
                   className={`sb-sec ${active ? "on" : ""}`}
-                  style={{ left: s.start * 4 * ppb, width: Math.max(10, s.len * 4 * ppb - 3), ["--tone" as any]: SECTION_TONE[s.name] ?? "#888" }}
+                  style={{ left: s.start * bpb * ppb, width: Math.max(10, s.len * bpb * ppb - 3), ["--tone" as any]: SECTION_TONE[s.name] ?? "#888" }}
                   onClick={(e) => { e.stopPropagation(); p.onSectionLoop(s); }}
                   title={`${s.name} · bars ${s.start + 1}–${s.start + s.len} — click to loop`}>
                   <i /><span>{s.name}</span>
@@ -341,9 +353,22 @@ export default function SeekBar(p: Props) {
             <div ref={playedRef} className={`sb-wave sb-wave-played ${usingRealWave ? "live" : "preview"}`} style={{ width: headX }}>
               {waveSvg("sb-wave-svg")}
             </div>
+            {/* key regions: shaded bands + change markers where the key modulates */}
+            {showKeyBands && keyMarks.map((k, i) => {
+              const x = Math.max(0, k.startBeat) * ppb;
+              const w = Math.max(2, Math.min(p.total, k.endBeat) * ppb - x);
+              return (
+                <div key={`key${i}`} className={`sb-key ${i === 0 ? "first" : "change"}`}
+                  style={{ left: x, width: w }}
+                  title={`Key: ${k.label} · bar ${Math.floor(k.startBeat / bpb) + 1}`}>
+                  {i > 0 && w >= 46 && <span>{k.label}</span>}
+                </div>
+              );
+            })}
             {/* beat grid (zoomed in) */}
-            {showBeatGrid && Array.from({ length: p.bars * 4 }, (_, b) => (
-              b % 4 !== 0 ? <div key={`beat${b}`} className="sb-beatline" style={{ left: b * ppb }} /> : null
+            {showBeatGrid && Array.from({ length: Math.ceil(p.total) }, (_, b) => (
+              b % bpb !== 0 && Math.abs(b / bpb - Math.round(b / bpb)) > 1e-3
+                ? <div key={`beat${b}`} className="sb-beatline" style={{ left: b * ppb }} /> : null
             ))}
             {/* bar separators + numbers */}
             {Array.from({ length: p.bars }, (_, i) => (
@@ -352,6 +377,13 @@ export default function SeekBar(p: Props) {
               </div>
             ))}
             <div className="sb-barline end" style={{ left: p.bars * pxPerBar }} />
+            {/* tempo changes */}
+            {tempoMarks.length > 1 && tempoMarks.slice(1).map((t, i) => (
+              <div key={`tempo${i}`} className="sb-tempo" style={{ left: t.beat * ppb }}
+                title={`Tempo change: ${Math.round(t.bpm)} bpm`}>
+                <i />{t.beat * ppb >= 26 && <span>{Math.round(t.bpm)}</span>}
+              </div>
+            ))}
 
             {/* chord changes — labelled, staggered */}
             {chordRows.map((c, i) => (
@@ -363,8 +395,8 @@ export default function SeekBar(p: Props) {
 
             {/* saved loops */}
             {p.named.map((n) => {
-              const x = ((n.a + n.b + 1) / 2) * 4 * ppb;
-              const w = Math.max(14, (n.b - n.a + 1) * 4 * ppb);
+              const x = ((n.a + n.b + 1) / 2) * bpb * ppb;
+              const w = Math.max(14, (n.b - n.a + 1) * bpb * ppb);
               // Only show the name when the loop span is wide enough for it;
               // otherwise a compact diamond marker keeps neighbouring labels clear.
               const showText = ppb >= 3 && w >= 24 + n.name.length * 5.4;

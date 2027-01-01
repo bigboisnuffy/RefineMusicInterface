@@ -7,11 +7,8 @@
    `.reduce-motion` rule in styles.css) and the OS preference.
    ============================================================ */
 
-/* workbench.css has referenced --ease-out since its first commit, but it was
-   never defined, so every animation using it (panel slide-ins, modals, the
-   playhead line) silently never ran. Chord-change selectors stay instant:
-   the "plain highlight swap" block at the end of workbench.css overrides them. */
-:root { --ease-out: var(--ease); }
+/* --ease-out (and the --transition-* duration tokens) now live in the :root
+   design tokens in styles.css, so this sheet no longer has to define them. */
 
 /* ---- equaliser: the mark for "work in progress" ---- */
 .eq { display: inline-flex; align-items: flex-end; justify-content: center; gap: 3px; height: 1em; width: 1.9em; }
@@ -72,7 +69,7 @@
 /* ============================================================
    Import stage (centre pane while a song is analysed)
    ============================================================ */
-.import-stage { flex: 1; min-height: 0; overflow-y: auto; display: flex; align-items: center; justify-content: center; padding: 28px 20px; animation: fade-slide 0.32s var(--ease-out) both; }
+.import-stage { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; align-items: center; justify-content: center; padding: 28px 20px; animation: fade-slide 0.32s var(--ease-out) both; }
 .imp-card { width: min(560px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px; }
 
 .imp-ring-wrap { position: relative; width: 128px; height: 128px; }
@@ -80,7 +77,8 @@
 .imp-ring-track { fill: none; stroke: var(--surface-3); stroke-width: 7; }
 .imp-ring-fill { fill: none; stroke: var(--blue-hi); stroke-width: 7; stroke-linecap: round; transition: stroke-dashoffset 0.45s var(--ease); }
 .mode-error .imp-ring-fill, .mode-cancelled .imp-ring-fill { stroke: var(--red); }
-.mode-waiting .imp-ring-fill, .mode-queued .imp-ring-fill { stroke: var(--orange); }.imp-ring-center { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); }
+.mode-waiting .imp-ring-fill, .mode-queued .imp-ring-fill { stroke: var(--orange); }
+.imp-ring-center { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); }
 .imp-ring-center b { font-family: var(--mono); font-size: 28px; font-weight: 650; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; animation: count-tick 0.3s var(--ease-out); }
 .imp-ring-center b small { font-size: 14px; color: var(--text-3); margin-left: 1px; }
 .imp-ring-center .eq { font-size: 26px; color: var(--blue-hi); }
@@ -145,11 +143,38 @@
 .timeline-dock:has(> .timeline-pending) { min-height: 0; }
 .tp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue-hi); animation: breathe 1.3s ease-in-out infinite; }
 
-/* Reduced motion: nothing loops or slides; state still changes instantly. */
+/* Reduced motion: nothing loops or slides; state still changes instantly.
+   Covers both the in-app .reduce-motion stage class and the OS preference
+   (the global duration/delay reset lives in styles.css). */
+.reduce-motion .eq i,
+.reduce-motion .indeterminate i,
+.reduce-motion .drop.over .drop-icon,
+.reduce-motion .engine-pill i,
+.reduce-motion .tb-pill-importing i,
+.reduce-motion .tp-dot,
+.reduce-motion .play-btn.locked .ic,
+.reduce-motion .import-stage,
+.reduce-motion .imp-card,
+.reduce-motion .imp-step,
+.reduce-motion .imp-head,
+.reduce-motion .adding,
+.reduce-motion .engine-pill,
+.reduce-motion .imp-ring-center b {
+  animation: none !important;
+}
+.reduce-motion .eq i { transform: scaleY(0.7); }
+.reduce-motion .indeterminate i { width: 100%; background: var(--blue-hi); opacity: 0.6; }
+.reduce-motion .imp-ring-fill,
+.reduce-motion .imp-step-bar i,
+.reduce-motion .ana-step-bar i { transition: none !important; }
+
 @media (prefers-reduced-motion: reduce) {
-  .eq i, .indeterminate i, .drop.over .drop-icon, .engine-pill i, .tb-pill-importing i, .tp-dot, .play-btn.locked .ic { animation: none; }
+  .eq i, .indeterminate i, .drop.over .drop-icon, .engine-pill i, .tb-pill-importing i, .tp-dot, .play-btn.locked .ic { animation: none !important; }
   .eq i { transform: scaleY(0.7); }
   .indeterminate i { width: 100%; background: var(--blue-hi); opacity: 0.6; }
-  .import-stage, .imp-card, .imp-step, .imp-head, .adding, .engine-pill, .imp-ring-center b { animation: none; }
-  .imp-ring-fill, .imp-step-bar i { transition: none; }
+  .import-stage, .imp-card, .imp-step, .imp-head, .adding, .engine-pill, .imp-ring-center b { animation: none !important; }
+  .imp-ring-fill, .imp-step-bar i, .ana-step-bar i { transition: none !important; }
 }
+
+/* ---- batch import controls in the add-a-song sheet ---- */
+.drop-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }

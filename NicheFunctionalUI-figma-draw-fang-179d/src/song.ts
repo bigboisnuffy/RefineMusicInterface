@@ -1,4 +1,5 @@
-export type Cell = { beat: number; name: string };
+/** `hold` = the chord continues from the previous bar (rendered as one long block). */
+export type Cell = { beat: number; name: string; hold?: boolean };
 export type Bar = { cells: Cell[]; lyric?: string };
 export type Section = { name: string; start: number; len: number };
 

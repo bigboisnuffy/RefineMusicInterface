@@ -28,23 +28,33 @@ const meta = (type: number, data: number[]) => [0, type, ...vlq(data.length), ..
 
 type MidiNote = { tick: number; endTick: number; pitch: number; vel: number };
 
-/** Chord chart -> note list. `name` is the chord symbol as written in the chart. */
-export function chartNotes(bars: Bar[]): MidiNote[] {
-  const events: { start: number; end: number; name: string }[] = [];
+/** Chord chart -> note list. `name` is the chord symbol as written in the chart.
+    Continuation cells (`hold`) belong to the same chord block, so the chord is
+    sustained across bars instead of being re-articulated at every bar line. */
+export function chartNotes(bars: Bar[], bpb = 4): MidiNote[] {
+  const events: { start: number; end: number; name: string; hold: boolean }[] = [];
   bars.forEach((b, bi) =>
     b.cells.forEach((c, ci) => {
       const next = b.cells[ci + 1];
       events.push({
-        start: bi * 4 + c.beat,
-        end: next ? bi * 4 + next.beat : (bi + 1) * 4,
+        start: bi * bpb + c.beat,
+        end: next ? bi * bpb + next.beat : (bi + 1) * bpb,
         name: c.name,
+        hold: !!c.hold,
       });
     }),
   );
   events.sort((a, b) => a.start - b.start);
+  // Merge continuation cells into one sustained chord event.
+  const merged: { start: number; end: number; name: string }[] = [];
+  for (const ev of events) {
+    const prev = merged[merged.length - 1];
+    if (ev.hold && prev && prev.name === ev.name && Math.abs(prev.end - ev.start) < 1e-3) prev.end = ev.end;
+    else merged.push({ start: ev.start, end: ev.end, name: ev.name });
+  }
 
   const notes: MidiNote[] = [];
-  for (const ev of events) {
+  for (const ev of merged) {
     const pcs = chordTones(ev.name);
     if (!pcs.length || ev.end <= ev.start) continue;
     const t0 = Math.round(ev.start * TPQ);
@@ -63,16 +73,25 @@ export function buildChartMidi(opts: {
   bpm: number;
   bars: Bar[];
   beatTimes?: number[] | null;
+  beatsPerBar?: number;
+  timeSignature?: { numerator: number; denominator: number };
 }): Uint8Array {
   const { title, bpm, bars, beatTimes } = opts;
-  const notes = chartNotes(bars);
-  const chartTicks = bars.length * 4 * TPQ;
+  const bpb = opts.beatsPerBar ?? 4;
+  const notes = chartNotes(bars, bpb);
+  const chartTicks = bars.length * bpb * TPQ;
   const lastTick = Math.max(chartTicks, ...notes.map((n) => n.endTick)) + TPQ * 4;
 
-  // ---- conductor track: name + tempo map ----
+  // ---- conductor track: name + time signature + tempo map ----
   const cond: number[] = [];
   let last = 0;
+  const ts = opts.timeSignature;
+  if (ts && ts.numerator > 0 && ts.denominator > 0) {
+    const denPow = Math.round(Math.log2(ts.denominator));
+    cond.push(...vlq(0), ...meta(0x58, [ts.numerator, denPow, 24, 8]));
+  }
   const tempoAt = (tick: number, usPerQuarter: number) => {
+    if (tick < last) return;
     const clamped = Math.min(1_000_000, Math.max(5_000, Math.round(usPerQuarter)));
     cond.push(...vlq(tick - last), ...meta(0x51, u24(clamped)));
     last = tick;

@@ -248,7 +248,7 @@ function AnalysisTab({ p }: { p: Props }) {
         <div className="field-label">Audio file</div>
         <div className="ana-file" title={p.analysis?.audioName}>
           <span className="mini-cover"><Icon name="music" size={14} /></span>
-          <div><b>{p.analysis?.audioName ?? p.title}</b><em>{p.analysis ? `${p.analysis.bpm ? `${p.analysis.bpm} bpm` : "tempo pending"} · ${p.analysis.key ? `${p.analysis.key.key} ${p.analysis.key.mode}` : "key pending"}` : "Imported with this song"}</em></div>
+          <div><b>{p.analysis?.audioName ?? p.title}</b><em>{p.analysis ? `${p.analysis.bpm ? `${p.analysis.bpm} bpm` : "tempo pending"} · ${p.analysis.timeSignature ? `${p.analysis.timeSignature.numerator}/${p.analysis.timeSignature.denominator}` : "4/4"}${p.analysis.keyChanges?.length > 1 ? ` · ${p.analysis.keyChanges.length} keys` : ""} · ${p.analysis.key ? `${p.analysis.key.key} ${p.analysis.key.mode}` : "key pending"}` : "Imported with this song"}</em></div>
         </div>
         {p.server.ok === false ? (
           <p className="ana-warn"><Icon name="alert" size={12} />Analysis engine offline — it starts with the dev server. Songs you run are picked up as soon as it answers.</p>
@@ -314,9 +314,14 @@ function AnalysisTab({ p }: { p: Props }) {
         {p.analysis && (
           <p className="ana-done"><Icon name="check" size={12} />
             {p.analysis.bpm ? `${p.analysis.bpm} bpm` : "Tempo pending"}
+            {p.analysis.timeSignature ? ` · ${p.analysis.timeSignature.numerator}/${p.analysis.timeSignature.denominator}` : ""}
+            {p.analysis.tempoChanges?.length > 1 ? ` · ${p.analysis.tempoChanges.length} tempos` : ""}
             {p.analysis.key ? ` · ${p.analysis.key.key} ${p.analysis.key.mode}` : ""}
+            {p.analysis.keyChanges?.length > 1 ? ` · ${p.analysis.keyChanges.length} keys` : ""}
             {p.analysis.hasStems ? " · stems ready" : ""}
             {p.analysis.notes ? ` · ${p.analysis.notes.length} notes` : ""}
+            {p.analysis.verification?.amended ? ` · ${p.analysis.verification.amended} chords amended` : ""}
+            {p.analysis.verification?.nc_filled ? ` · ${p.analysis.verification.nc_filled} N.C. filled` : ""}
           </p>
         )}
       </div>

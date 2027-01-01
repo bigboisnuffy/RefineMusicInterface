@@ -2,14 +2,18 @@
 
 Usage:
     python analysis/analyze.py <audio file> [-o output_dir] [--only steps] [--cancel-file path]
+    python analysis/analyze.py --batch <folder> [-o output_root] [--only steps]
+    (or pass a directory as the positional audio argument)
 
 Steps (each in its own process, so model memory is released afterwards):
-    beats   Beat This!   beat grid + tempo   -> beats.json   ┐
-    chords  lv-chordia   chord segments      -> chords.json  │ these four run
-    key     chroma       key + mode          -> key.json     │ concurrently
-    notes   Basic Pitch  note transcription  -> notes.json   ┘ (optional)
-    demucs  htdemucs     4 stems as WAV      -> stems/*.wav  (optional, runs alone)
-merged into analysis.json.
+    beats   Beat This!   beat grid + tempo changes + time signature -> beats.json  ┐
+    chords  lv-chordia   chord segments                            -> chords.json │ these four run
+    key     S-KEY        key + mode + key changes                  -> key.json    │ concurrently
+    notes   Basic Pitch / built-in CQT note transcription          -> notes.json  ┘ (optional)
+    demucs  htdemucs     4 stems as WAV                            -> stems/*.wav  (optional, runs alone)
+merged into analysis.json. Chord segments are reconciled against notes when both
+are available. In batch mode every audio file found recursively under the folder
+is processed sequentially into its own `<name>_analysis` folder.
 
 Why concurrent: on CPU every stage spends several seconds on imports and
 audio decoding that use a single core, and the two heavy models only
@@ -47,6 +51,7 @@ STEM_NAMES = ["drums", "bass", "other", "vocals"]
 STAGE_IDS = ["demucs", "beats", "chords", "key", "notes"]
 HEAVY_STAGES = {"beats", "chords"}  # the two that saturate their core share
 CANCELLED_EXIT = 3
+AUDIO_EXT = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aif", ".aiff"}
 
 # A stage's own progress line (stages.py prints "progress 42%"), and the tqdm
 # bar Demucs writes (" 42%|..."), both converted into the tagged form above.
@@ -57,8 +62,8 @@ BAR_PCT_RE = re.compile(r"(\d+)%\|")
 STAGES = [
     ("beats", "beats.json", "beat-this (Beat This!)", False),
     ("chords", "chords.json", "lv-chordia chord recognition", False),
-    ("key", "key.json", "key estimate (Krumhansl-Schmuckler)", False),
-    ("notes", "notes.json", "basic-pitch note transcription", True),
+    ("key", "key.json", "key estimate (S-KEY ChromaNet)", False),
+    ("notes", "notes.json", "note transcription (basic-pitch / built-in CQT)", True),
 ]
 
 
@@ -193,6 +198,12 @@ def assign_threads(steps: list[Step], cores: int | None = None, heavy_threads: i
     transcription) get one apiece. Measured on an 8-core machine: 6+6 threads
     39.6 s, 8+8 41.5 s, 4+4 43.5 s, 3+3 49.5 s, sequential 59 s."""
     heavy = [s for s in steps if s.stage in HEAVY_STAGES]
+    if not heavy:
+        # Only light steps requested (e.g. --only key or notes): nothing to
+        # split cores between, and avoid dividing by an empty heavy list.
+        for s in steps:
+            s.threads = 1
+        return
     if heavy_threads is None:
         cores = cores or max(1, (os.cpu_count() or 2) // 2)
         heavy_threads = max(1, (cores * 3) // (2 * len(heavy)))
@@ -200,15 +211,79 @@ def assign_threads(steps: list[Step], cores: int | None = None, heavy_threads: i
         s.threads = heavy_threads if s.stage in HEAVY_STAGES else 1
 
 
+def _find_audio_files(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXT)
+
+
+def run_batch(folder: Path, args) -> int:
+    """Process every audio file under a folder sequentially, each into its
+    own `<name>_analysis` folder (or `<output>/<name>_analysis` with -o)."""
+    folder = folder.resolve()
+    if not folder.is_dir():
+        raise SystemExit(f"error: batch folder not found: {folder}")
+    files = _find_audio_files(folder)
+    if not files:
+        print(f"error: no supported audio files found under {folder}", flush=True)
+        return 1
+    out_root = Path(args.output).expanduser().resolve() if args.output else None
+    used: set[str] = set()
+    summary: list[dict] = []
+    for idx, f in enumerate(files, 1):
+        base = (out_root / f"{f.stem}_analysis") if out_root is not None else (f.parent / f"{f.stem}_analysis")
+        out_dir = base
+        n = 1
+        while str(out_dir).lower() in used:
+            n += 1
+            out_dir = Path(f"{base}_{n}")
+        used.add(str(out_dir).lower())
+        cmd = [sys.executable, str(Path(__file__).resolve()), str(f), "-o", str(out_dir)]
+        if args.only:
+            cmd += ["--only", args.only]
+        if args.cancel_file:
+            cmd += ["--cancel-file", str(Path(args.cancel_file).expanduser().resolve())]
+        if args.sequential:
+            cmd += ["--sequential"]
+        if args.threads is not None:
+            cmd += ["--threads", str(args.threads)]
+        print(f"\n##### batch [{idx}/{len(files)}] {f} -> {out_dir} #####", flush=True)
+        rc = subprocess.call(cmd)
+        summary.append({"audio": str(f), "output": str(out_dir), "exit": rc})
+        if rc == CANCELLED_EXIT:
+            print("\nbatch cancelled", flush=True)
+            break
+
+    done = sum(1 for s in summary if s["exit"] == 0)
+    cancelled = any(s["exit"] == CANCELLED_EXIT for s in summary)
+    failed = [s for s in summary if s["exit"] not in (0, CANCELLED_EXIT)]
+    print(f"\nBatch summary: {done}/{len(files)} done, {len(failed)} failed" + (", cancelled" if cancelled else ""), flush=True)
+    for s in summary:
+        status = "done" if s["exit"] == 0 else ("cancelled" if s["exit"] == CANCELLED_EXIT else f"failed ({s['exit']})")
+        print(f"  [{status}] {s['audio']} -> {s['output']}", flush=True)
+    if cancelled:
+        return CANCELLED_EXIT
+    return 0 if len(summary) == len(files) and not failed else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Practice Room audio analysis (CPU, concurrent stages).")
-    ap.add_argument("audio", help="input audio file (wav/mp3/flac/...)")
-    ap.add_argument("-o", "--output", default=None, help="output directory (default: <audio>_analysis/)")
+    ap.add_argument("audio", nargs="?", default=None, help="input audio file (wav/mp3/flac/...) or folder (batch)")
+    ap.add_argument("--batch", default=None, help="folder of audio files to process recursively (sequential)")
+    ap.add_argument("-o", "--output", default=None, help="output directory (default: <audio>_analysis/); batch: output root")
     ap.add_argument("--only", default=None, help="comma-separated steps to run (demucs,beats,chords,key,notes); default: all")
     ap.add_argument("--cancel-file", default=None, help="exit with code 3 once this file exists")
     ap.add_argument("--sequential", action="store_true", help="run the stages one at a time (lowest peak RAM)")
     ap.add_argument("--threads", type=int, default=None, help="torch threads per heavy stage when concurrent (default: split the physical cores)")
     args = ap.parse_args()
+
+    folder: Path | None = None
+    if args.batch:
+        folder = Path(args.batch).expanduser()
+    elif args.audio and Path(args.audio).expanduser().is_dir():
+        folder = Path(args.audio).expanduser()
+    if folder is not None:
+        return run_batch(folder, args)
+    if not args.audio:
+        raise SystemExit("error: audio file required (or use --batch <folder>)")
 
     audio = Path(args.audio)
     if not audio.is_file():
@@ -231,12 +306,60 @@ def main() -> int:
 
     results: dict = {}
     report: list[dict] = []
+    # Remember the previous verification summary so a follow-up pass that
+    # only adds steps (e.g. --only demucs) keeps it in analysis.json.
+    previous_verification = None
+    prev_summary = out / "analysis.json"
+    if prev_summary.is_file():
+        try:
+            with open(prev_summary, encoding="utf-8") as f:
+                previous_verification = json.load(f).get("verification")
+        except Exception:  # noqa: BLE001 - corrupt prior summary is ignored
+            previous_verification = None
 
     def fold(stage: str, fname: str) -> None:
         """Pick up a stage's JSON — from this run or an earlier partial one."""
         if (out / fname).is_file():
             with open(out / fname, encoding="utf-8") as f:
                 results[stage] = json.load(f)
+
+    def update_notes_engine() -> None:
+        """Expose which notes engine ran as a top-level analysis.json field."""
+        meta = out / "notes_meta.json"
+        engine = None
+        if meta.is_file():
+            try:
+                with open(meta, encoding="utf-8") as f:
+                    engine = json.load(f).get("engine")
+            except Exception:  # noqa: BLE001 - metadata is best-effort
+                engine = None
+        if not engine and "notes" in results:
+            engine = "unknown"
+        if engine:
+            results["notes_engine"] = engine
+
+    def reconcile_if_ready() -> None:
+        """Cross-check chords against notes when both are available; run when
+        chords or notes was part of this invocation (also picks up the other
+        stage from an earlier run via fold)."""
+        if "chords" not in results or "notes" not in results:
+            return
+        if "chords" not in only and "notes" not in only:
+            return
+        try:
+            if str(HERE) not in sys.path:
+                sys.path.insert(0, str(HERE))
+            from stages import reconcile_chords  # noqa: E402
+
+            amended, verification = reconcile_chords(
+                results["chords"], results["notes"], notes_engine=results.get("notes_engine") or "unknown"
+            )
+            results["chords"] = amended
+            results["verification"] = verification
+            with open(out / "chords.json", "w", encoding="utf-8") as f:
+                json.dump(amended, f)
+        except Exception as exc:  # noqa: BLE001 - never fail the pipeline on reconciliation
+            print(f"warning: chord/note reconciliation failed: {exc}", flush=True)
 
     def record(s: Step) -> None:
         entry = {"step": s.stage, "model": s.label, "seconds": round(s.elapsed, 1), "peak_ram_gb": round(s.peak / 1024, 2)}
@@ -245,6 +368,14 @@ def main() -> int:
         report.append(entry)
 
     def write_summary() -> None:
+        update_notes_engine()
+        if (
+            "verification" not in results
+            and previous_verification is not None
+            and "chords" in results
+            and "notes" in results
+        ):
+            results["verification"] = previous_verification
         if all((stems_dir / f"{s}.wav").is_file() for s in STEM_NAMES):
             results["stems"] = {s: f"stems/{s}.wav" for s in STEM_NAMES}
         with open(out / "analysis.json", "w", encoding="utf-8") as f:
@@ -276,6 +407,9 @@ def main() -> int:
                 record(s)
         for s in light:
             fold(s.stage, f"{s.stage}.json")
+
+    update_notes_engine()
+    reconcile_if_ready()
 
     if "demucs" in only:
         raw_dir = out / "_demucs_raw"
