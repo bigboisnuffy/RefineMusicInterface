@@ -28,7 +28,7 @@ import {
   type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
-  barsFromAnalysis, barsToEvents, beatAtSecGrid, bpmAtBeat, chordMatch, keyAtBeat, keyLabel, REAL_STEPS, secAtBeatGrid,
+  barsFromAnalysis, V2_RULES, barsToEvents, beatAtSecGrid, bpmAtBeat, chordMatch, keyAtBeat, keyLabel, REAL_STEPS, secAtBeatGrid,
   timeSignatureLabel,
   type NoteEvent, type RealStepId, type SongAnalysis, type TimeSignature,
 } from "./analysis";
@@ -101,6 +101,14 @@ const loadChart = (key: string, fallback: Bar[]): Bar[] => {
     p.every((b) => b && Array.isArray(b.cells) && b.cells.every((c) => c && typeof c.name === "string" && typeof c.beat === "number"));
   return ok ? p : fallback;
 };
+// Carry hand edits over from charts saved by earlier pipelines.
+const loadAnalysedChart = (sa: SongAnalysis, derived: Bar[]): Bar[] => {
+  const key = (v: string) => chartKey(`file:${sa.audioName}:${sa.jobId}:${sa.beatsPerBar}:${v}${sa.notes ? "n" : ""}${sa.verification?.amended ?? 0}`);
+  const edited = ([["v2:", barsFromAnalysis(sa, V2_RULES)], ["", sa.bars]] as const)
+    .map(([v, auto]) => ({ saved: loadChart(key(v), []), auto }))
+    .find((o) => o.saved.length > 0 && JSON.stringify(o.saved) !== JSON.stringify(o.auto));
+  return loadChart(chartKeyFor(sa), edited ? edited.saved : derived);
+};
 // Blank scaffold for imported songs — the real chart arrives from analysis
 // ("N.C." means no chord is sounding yet, so nothing plays until then).
 const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{ beat: 0, name: "N.C." }] }));
@@ -108,7 +116,7 @@ const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{
 // the pipeline version, the meter and the note-verification pass, so an extra
 // pass (Basic Pitch cross-check) or a chart-pipeline change refreshes the
 // chart instead of keeping results frozen at import time.
-const CHART_PIPELINE = 2; // v2: ghost-chord reduction + exact-beat change cells
+const CHART_PIPELINE = 3; // v2: ghost-chord reduction + exact-beat change cells
 const analysisKey = (sa: SongAnalysis) =>
   `file:${sa.audioName}:${sa.jobId}:${sa.beatsPerBar}:v${CHART_PIPELINE}:${sa.notes ? "n" : ""}${sa.verification?.amended ?? 0}`;
 const chartKeyFor = (sa: SongAnalysis) => chartKey(analysisKey(sa));
@@ -296,7 +304,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
     // current chart pipeline applies even to songs imported earlier.
     const sa = track.analysis;
     const derived = barsFromAnalysis(sa);
-    if (sa && derived?.length) return loadChart(chartKeyFor(sa), derived);
+    if (sa && derived?.length) return loadAnalysedChart(sa, derived);
     return loadChart(cKey, track.demo ? SONG.bars : blankBars());
   });
   const bpb = track.analysis?.beatsPerBar ?? 4;
@@ -673,7 +681,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         const saBpb = Math.max(1, Math.round(sa.beatsPerBar ?? 4));
         const ck = chartKeyFor(sa);
         const derived = barsFromAnalysis(sa);
-        const detected = derived?.length ? loadChart(ck, derived) : blankBars();
+        const detected = derived?.length ? loadAnalysedChart(sa, derived) : blankBars();
         setBars(detected);
         writeJSON(ck, detected);
         // Where to put the playhead: an explicit start ("Resume loop") wins;
@@ -2030,7 +2038,7 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                         const beatText = (b: number) => (Number.isInteger(b) ? String(b) : b.toFixed(1));
                         return (
                           <div key={ci} className={`cell ${hot ? "hot" : ""}`}
-                            style={{ flexGrow: cellSpan }}
+                            style={{ flex: `${cellSpan} 1 0`, minWidth: 0, overflow: "hidden" }}
                             title={`Bar ${bi + 1}${c.hold ? " · held from the previous bar" : c.beat > 1e-3 ? ` · changes on beat ${beatText(c.beat + 1)}` : ""}`}
                             onDoubleClick={(e) => { e.stopPropagation(); startEdit(org.bar, org.cell); }}>
                             {isEd ? (

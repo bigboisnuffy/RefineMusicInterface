@@ -308,7 +308,7 @@ export function Settings() {
 
       <Group title="Practice">
         <div className="line">
-          <div><b>MIDI playback</b><span>Play the built-in synth backing (drums, bass, guitar, keys). Off by default; the chord chart and playhead work without it.</span></div>
+          <div><b>MIDI playback</b><span>Play the built-in synth backing (drums, bass, guitar, keys). On by default; the chord chart and playhead work without it.</span></div>
           <Switch on={s.midiPlayback} label="MIDI playback" onChange={(midiPlayback) => set({ midiPlayback })} />
         </div>
         <div className="line">
