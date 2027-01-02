@@ -182,9 +182,9 @@ export default function ChordChart({
                     {isGuitar && capo > 0 && (
                       <span className="text-[10px] text-[var(--teal)]">
                         {nashvilleMode === "on" ? (
-                          `sounds {chordToNashville(e.sounding, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}`
+                          `sounds ${chordToNashville(e.sounding, songKeyPc, keyMode, nashvilleFromRelativeMajor, numberSystem)}`
                         ) : (
-                          `sounds {e.sounding}`
+                          `sounds ${e.sounding}`
                         )}
                       </span>
                     )}

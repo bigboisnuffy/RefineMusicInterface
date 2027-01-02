@@ -401,12 +401,72 @@ export function buildChordBlocks(
     if (prev && prev.name === blk.name) prev.end = blk.end;
     else out.push({ ...blk });
   }
+  const ghosts = reduceGhosts(out, hasChords);
   // Trim/merge boundaries cleanly and guarantee coverage from 0 to totalBeats.
-  if (!out.length) return [];
-  if (out[0].start > 0.01) out[0].start = 0;
-  for (let i = 1; i < out.length; i++) out[i].start = out[i - 1].end;
-  out[out.length - 1].end = totalBeats;
-  return out.filter((b) => b.end - b.start > EPS);
+  if (!ghosts.length) return [];
+  if (ghosts[0].start > 0.01) ghosts[0].start = 0;
+  for (let i = 1; i < ghosts.length; i++) ghosts[i].start = ghosts[i - 1].end;
+  ghosts[ghosts.length - 1].end = totalBeats;
+  return ghosts.filter((b) => b.end - b.start > EPS);
+}
+
+/* ---- ghost chords ----
+   Detector flicker shows up as chord fragments far shorter than any written
+   change: a sub-beat blip that splits a steady bar, or a chord sandwiched
+   between two stretches of the same chord. Written changes hold at least a
+   beat (even fast syncopations), so absorption is gated on both an absolute
+   length and a ratio to the surviving neighbour — steady fast changes, where
+   every block is similarly short, are left alone. */
+
+/** Never absorb a block longer than this (beats). */
+const GHOST_MAX_BEATS = 0.75;
+/** …and never one this large a fraction of its longer neighbour. */
+const GHOST_RATIO = 0.4;
+/** Same chord on both sides: absorb an odd block out up to a full beat. */
+const GHOST_SANDWICH_BEATS = 1;
+
+function reduceGhosts(blocks: ChordBlock[], hasChords: boolean): ChordBlock[] {
+  const segs = blocks.map((b) => ({ ...b }));
+  const durOf = (b: ChordBlock) => b.end - b.start;
+  let changed = true;
+  while (changed && segs.length > 1) {
+    changed = false;
+    // Identical neighbours merge first, so sandwich absorption can chain.
+    const merged: ChordBlock[] = [];
+    for (const s of segs) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.name === s.name) prev.end = s.end;
+      else merged.push({ ...s });
+    }
+    segs.length = 0;
+    segs.push(...merged);
+    for (let i = 0; i < segs.length && segs.length > 1; ) {
+      const blk = segs[i];
+      const dur = durOf(blk);
+      const prev = segs[i - 1] ?? null;
+      const next = segs[i + 1] ?? null;
+      const sandwich =
+        !!prev && !!next && prev.name === next.name && !isNC(blk.name) &&
+        dur < GHOST_SANDWICH_BEATS && dur < durOf(prev) && dur < durOf(next);
+      // The neighbour that takes the absorbed span: prefer a sounding chord
+      // over a rest, then the longer side.
+      let take = prev ?? next;
+      if (prev && next) {
+        if (isNC(prev.name) && !isNC(next.name)) take = next;
+        else if (!isNC(prev.name) && isNC(next.name)) take = prev;
+        else if (durOf(next) > durOf(prev)) take = next;
+      }
+      const blip =
+        !isNC(blk.name) && !!take && (!hasChords || !isNC(take.name)) &&
+        dur < GHOST_MAX_BEATS && dur < GHOST_RATIO * durOf(take);
+      if (!sandwich && !blip) { i++; continue; }
+      if (take === next) next.start = blk.start; // no left neighbour (or it is a rest)
+      else prev.end = blk.end;
+      segs.splice(i, 1);
+      changed = true;
+    }
+  }
+  return segs;
 }
 
 /** Number of bars needed to cover both the beat grid and every chord. */
@@ -414,6 +474,26 @@ function barCountFor(beats: number[] | null, bpb: number, lastChordBeat: number)
   const gridBars = beats && beats.length > 1 ? Math.ceil((beats.length - 1) / bpb) : 0;
   const chordBars = lastChordBeat > 0 ? Math.ceil((lastChordBeat - 1e-3) / bpb) : 0;
   return Math.max(1, gridBars, chordBars);
+}
+
+/** Chord segments -> cleaned blocks -> the chart's bars. Shared by loadResults
+    (fresh imports) and barsFromAnalysis (re-opening a stored song) so both
+    always go through the current chart pipeline. */
+function deriveBars(chords: ChordSegment[], beats: number[], bpm: number | null, bpb: number): Bar[] {
+  const beatAt = (s: number) => beatAtSecGrid(s, beats, bpm ?? 120);
+  const lastChordBeat = Math.max(0, ...chords.map((c) => beatAt(c.end)));
+  const totalBeats = barCountFor(beats, bpb, lastChordBeat) * bpb;
+  return buildBars(buildChordBlocks(chords, beats, bpm, totalBeats), bpb, totalBeats);
+}
+
+/** Rebuild the chart bars from a stored analysis. Bars are derived data, so
+    reopening a song re-derives them from its cleaned chord segments — a chart
+    improvement applies to songs imported by an older pipeline too. */
+export function barsFromAnalysis(sa: SongAnalysis | null | undefined): Bar[] | null {
+  if (!sa) return null;
+  const bpb = Math.max(1, Math.round(sa.beatsPerBar ?? 4));
+  if (!sa.chords?.length || !sa.beats?.length) return sa.bars ?? null;
+  return deriveBars(sa.chords, sa.beats, sa.bpm, bpb);
 }
 
 /** Build the chord chart from exact chord blocks. A chord that continues from
@@ -504,10 +584,8 @@ export async function loadResults(job: JobView): Promise<SongAnalysis> {
   const beatAt = (s: number) => (beats && beats.length > 1 ? beatAtSecGrid(s, beats, bpmF) : (s * bpmF) / 60);
   const chords = raw.chords?.length ? raw.chords : null;
   const lastChordBeat = chords ? Math.max(0, ...chords.map((c) => beatAt(c.end))) : 0;
-  const nBars = barCountFor(beats, bpb, lastChordBeat);
-  const totalBeats = nBars * bpb;
-  const blocks = buildChordBlocks(chords, beats, rawBpm, totalBeats);
-  const bars = beats && chords?.length ? buildBars(blocks, bpb, totalBeats) : null;
+  const totalBeats = barCountFor(beats, bpb, lastChordBeat) * bpb;
+  const bars = beats && chords?.length ? deriveBars(chords, beats, rawBpm, bpb) : null;
 
   const tempoChanges = normalizeTempoChanges(raw.beats, beats, rawBpm);
   const bpm = rawBpm ?? Math.round(tempoChanges[0].bpm);

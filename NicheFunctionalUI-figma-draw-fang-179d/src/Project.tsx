@@ -28,7 +28,7 @@ import {
   type Ramp, type SplitTab, type StemState,
 } from "./workbench";
 import {
-  barsToEvents, beatAtSecGrid, bpmAtBeat, chordMatch, keyAtBeat, keyLabel, REAL_STEPS, secAtBeatGrid,
+  barsFromAnalysis, barsToEvents, beatAtSecGrid, bpmAtBeat, chordMatch, keyAtBeat, keyLabel, REAL_STEPS, secAtBeatGrid,
   timeSignatureLabel,
   type NoteEvent, type RealStepId, type SongAnalysis, type TimeSignature,
 } from "./analysis";
@@ -105,10 +105,12 @@ const loadChart = (key: string, fallback: Bar[]): Bar[] => {
 // ("N.C." means no chord is sounding yet, so nothing plays until then).
 const blankBars = (n = 8): Bar[] => Array.from({ length: n }, () => ({ cells: [{ beat: 0, name: "N.C." }] }));
 // Chart edits are keyed on the analysis they belong to. The signature includes
-// the meter and the note-verification pass, so an extra pass (Basic Pitch
-// cross-check) refreshes the chart instead of keeping pre-amendment chords.
+// the pipeline version, the meter and the note-verification pass, so an extra
+// pass (Basic Pitch cross-check) or a chart-pipeline change refreshes the
+// chart instead of keeping results frozen at import time.
+const CHART_PIPELINE = 2; // v2: ghost-chord reduction + exact-beat change cells
 const analysisKey = (sa: SongAnalysis) =>
-  `file:${sa.audioName}:${sa.jobId}:${sa.beatsPerBar}:${sa.notes ? "n" : ""}${sa.verification?.amended ?? 0}`;
+  `file:${sa.audioName}:${sa.jobId}:${sa.beatsPerBar}:v${CHART_PIPELINE}:${sa.notes ? "n" : ""}${sa.verification?.amended ?? 0}`;
 const chartKeyFor = (sa: SongAnalysis) => chartKey(analysisKey(sa));
 const DEFAULT_TS: TimeSignature = { numerator: 4, denominator: 4, beatsPerBar: 4 };
 
@@ -289,9 +291,12 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
   const cKey = chartKey(title);
   const lKey = loopsKey(title);
   const [bars, setBars] = useState<Bar[]>(() => {
-    // An analysed song reopens on the chart the analysis produced (with any edits).
+    // An analysed song reopens on the chart the analysis produced (with any
+    // edits). The bars are re-derived from the cleaned chord segments, so the
+    // current chart pipeline applies even to songs imported earlier.
     const sa = track.analysis;
-    if (sa?.bars?.length) return loadChart(chartKeyFor(sa), sa.bars);
+    const derived = barsFromAnalysis(sa);
+    if (sa && derived?.length) return loadChart(chartKeyFor(sa), derived);
     return loadChart(cKey, track.demo ? SONG.bars : blankBars());
   });
   const bpb = track.analysis?.beatsPerBar ?? 4;
@@ -667,7 +672,8 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
         // analysis run is a new job, so it starts from fresh results.
         const saBpb = Math.max(1, Math.round(sa.beatsPerBar ?? 4));
         const ck = chartKeyFor(sa);
-        const detected = sa.bars?.length ? loadChart(ck, sa.bars) : blankBars();
+        const derived = barsFromAnalysis(sa);
+        const detected = derived?.length ? loadChart(ck, derived) : blankBars();
         setBars(detected);
         writeJSON(ck, detected);
         // Where to put the playhead: an explicit start ("Resume loop") wins;
@@ -2016,8 +2022,16 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                         // a block that started in an earlier bar) is the one sounding.
                         const cellBlk = cellBlockOf(org, c.name);
                         const hot = isCur && !!curBlock && cellBlk === curBlock;
+                        // Width follows the exact beat the chord changes on: a cell
+                        // holding 3 beats of a 4-beat bar takes three quarters of
+                        // the card, so the boundary between the two chords sits on
+                        // the beat the change actually lands on.
+                        const cellSpan = Math.max(0.001, (cells[ci + 1]?.beat ?? bpb) - c.beat);
+                        const beatText = (b: number) => (Number.isInteger(b) ? String(b) : b.toFixed(1));
                         return (
                           <div key={ci} className={`cell ${hot ? "hot" : ""}`}
+                            style={{ flexGrow: cellSpan }}
+                            title={`Bar ${bi + 1}${c.hold ? " · held from the previous bar" : c.beat > 1e-3 ? ` · changes on beat ${beatText(c.beat + 1)}` : ""}`}
                             onDoubleClick={(e) => { e.stopPropagation(); startEdit(org.bar, org.cell); }}>
                             {isEd ? (
                               <input autoFocus className={`chord-input ${editErr ? "bad" : ""}`} value={editVal}
@@ -2046,7 +2060,9 @@ export default function Project({ trackId, initial, backLabel = "Back", onBack, 
                                   </>
                                 )}
                                 {capo > 0 && <span className="shape">shape {transposeChord(name, -capo, false)}</span>}
-                                {cells.length > 1 && instrument !== "chords" && ui.showSplitDiagrams &&
+                                {/* A diagram needs a beat of room; a narrow
+                                    sub-beat cell shows just its chord name. */}
+                                {cells.length > 1 && instrument !== "chords" && ui.showSplitDiagrams && cellSpan >= 1 &&
                                   (ui.chordBlockMode === "all" || (ui.chordBlockMode === "active" && hot)) && (
                                   <InstrumentDiagram
                                     name={instrument === "guitar" && capo > 0 ? transposeChord(name, -capo, flats) : name}

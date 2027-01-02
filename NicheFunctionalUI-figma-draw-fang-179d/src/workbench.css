@@ -635,9 +635,12 @@
 .bar-chord-flash { display: none; }
 /* In split bars, the active chord is its own block: tint and ring the cell
    so a mid-bar chord change is obvious. */
-.bar-card.multi .bar-cells { gap: 6px; }
+/* Cell widths follow the beat each chord changes on (inline flex-grow = beats
+   held). The gap is folded into the cells as padding instead, so it cannot
+   pull the boundary between two chords off its beat. */
+.bar-card.multi .bar-cells { gap: 0; }
 .bar-card.multi .cell {
-  padding: 6px 8px; margin: 0 -2px; border-radius: 10px; border: 1px solid transparent;
+  padding: 6px 8px; margin: 0; border-radius: 10px; border: 1px solid transparent;
   transition: background-color 0.22s var(--ease), border-color 0.22s var(--ease), box-shadow 0.22s var(--ease);
 }
 .bar-card.multi .cell.hot {

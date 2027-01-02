@@ -298,7 +298,7 @@ export default function SeekBar(p: Props) {
   const showKeyBands = keyMarks.length > 1;
 
   // Stagger chord-change labels across two rows so neighbours never collide.
-  const chordRows: { x: number; name: string; row: number; end: boolean; on: boolean }[] = [];
+  const chordRows: { x: number; beat: number; name: string; row: number; end: boolean; on: boolean }[] = [];
   {
     let row = 0;
     let lastX = -Infinity;
@@ -307,10 +307,15 @@ export default function SeekBar(p: Props) {
     p.chordMarks.forEach((m, i) => {
       const x = m.beat * ppb;
       if (x - lastX < 34 && showChordNames) { row = row === 0 ? 1 : 0; }
-      chordRows.push({ x, name: m.name, row, end: x > innerW - 44, on: i === activeIdx });
+      chordRows.push({ x, beat: m.beat, name: m.name, row, end: x > innerW - 44, on: i === activeIdx });
       lastX = x;
     });
   }
+  // "Beat 3.5" reads better than "beat 3.5 index of the song".
+  const beatInSongText = (beat: number) => {
+    const inBar = beat % bpb + 1;
+    return Number.isInteger(inBar) ? String(inBar) : inBar.toFixed(1);
+  };
 
   const waveSvg = (cls: string) => (
     <svg className={cls} width={innerW} height="100%" viewBox={`0 0 ${waveCols} 100`} preserveAspectRatio="none" aria-hidden="true">
@@ -388,7 +393,7 @@ export default function SeekBar(p: Props) {
             {/* chord changes — labelled, staggered */}
             {chordRows.map((c, i) => (
               <span key={i} className={`sb-chord r${c.row} ${showChordNames ? "" : "dot"} ${c.end ? "end" : ""} ${c.on ? "on" : ""}`}
-                style={{ left: c.x }} title={`${c.name} · beat ${Math.round(c.x / ppb) + 1}`}>
+                style={{ left: c.x }} title={`${c.name} · bar ${Math.floor(c.beat / bpb) + 1} · beat ${beatInSongText(c.beat)}`}>
                 {showChordNames ? c.name : <i />}
               </span>
             ))}
